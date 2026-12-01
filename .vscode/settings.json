@@ -1,0 +1,21 @@
+{
+    "latex-workshop.latex.outDir": "%TMPDIR%/%RELATIVE_DIR%",
+    "latex-workshop.latex.recipes": [
+        {
+            "name": "primer (LuaLaTeX + publish PDF)",
+            "tools": ["primer-build"]
+        }
+    ],
+    "latex-workshop.latex.tools": [
+        {
+            "name": "primer-build",
+            "command": "powershell",
+            "args": [
+                "-NoProfile", "-ExecutionPolicy", "Bypass",
+                "-File", "%WORKSPACE_FOLDER%/Data Structures & Algorithms/_latex/build.ps1",
+                "-Tex", "%DOC_EXT%",
+                "-OutDir", "%OUTDIR%"
+            ]
+        }
+    ]
+}

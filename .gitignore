@@ -1,0 +1,14 @@
+# LaTeX build output (builds normally go to a temp folder; this catches strays)
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+*.toc
+*.xdv
+
+# PDFs inside _latex are build leftovers; published PDFs live outside it
+**/_latex/**/*.pdf
