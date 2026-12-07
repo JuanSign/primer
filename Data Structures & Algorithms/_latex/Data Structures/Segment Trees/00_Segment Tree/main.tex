@@ -1,0 +1,927 @@
+\documentclass[11pt]{article}
+\input{preamble}
+
+\title{Segment Tree}
+
+\begin{document}
+\maketitle
+
+\section{Introduction}
+
+Imagine we have an array $a$ of $n$ elements, $a_0, a_1, \dots, a_{n-1}$.\\
+A \emph{segment} of $a$ is a consecutive part of it, $a_l, a_{l+1}, \dots, a_r$, written $[l, r]$.
+
+Many problems ask for the result of an operation on a segment.\\
+Let $\oplus$ be the operation, which combines two elements into one.\\
+Its result on $[l, r]$ is $f([l, r]) = a_l \oplus a_{l+1} \oplus \cdots \oplus a_r$.\\
+The easiest way to compute $f([l, r])$ is to combine the elements one by one, from $a_l$ to $a_r$.\\
+This uses $\oplus$ up to $n - 1$ times per segment, or up to $q(n - 1)$ times for $q$ segments.
+
+What changes if $\oplus$ is \emph{associative}?
+
+% the same space above and below the two columns
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=0.6cm, y=1cm,
+      strip/.style={draw=ink!35, line width=0.6pt, fill=ink!4, rounded corners=3pt},
+      seg/.style={draw=accent, line width=1pt, fill=accent!15, rounded corners=3pt},
+      cut/.style={draw=ink!18, line width=0.4pt},
+      say/.style={font=\small, anchor=north, align=center}]
+    % \piece{x shift}{L}{R}{style}: cells a_L, ..., a_R as one strip, cell i at x = shift + i
+    \newcommand\piece[4]{%
+      \path[#4] (#1+#2+0.06, -0.3) rectangle (#1+#3+0.94, 0.3);
+      \foreach \i in {#2,...,#3} {%
+        \ifnum\i>#2 \draw[cut] (#1+\i, -0.3) -- (#1+\i, 0.3); \fi
+        \node[font=\small] at (#1+\i+0.5, 0) {$a_{\i}$};
+      }}
+    % \opat{x}: the operator sign in the gap at x
+    \newcommand\opat[1]{\node[font=\small] at (#1, 0) {$\oplus$};}
+    % left: not associative, so [3, 7] is combined in one fixed order
+    \begin{scope}[yshift=-0.77cm]
+      \path[strip] (0.06, -0.3) rectangle (9.94, 0.3);
+      \path[seg] (3, -0.3) rectangle (8, 0.3);
+      \foreach \i in {1, 2, 4, 5, 6, 7, 9}
+        \draw[cut] (\i, -0.3) -- (\i, 0.3);
+      \foreach \i in {0, ..., 9}
+        \node[font=\small] at (\i + 0.5, 0) {$a_{\i}$};
+      \draw[accent, line width=1pt, -{Stealth}] (3.3, -0.55) -- (7.7, -0.55);
+    \end{scope}
+    \node[say] at (5, -2.29)
+      {{\sffamily\bfseries $\oplus$ is not associative}\\We must combine from left to right.};
+    % right: associative, so [3, 7] can be grouped in many ways
+    % (gaps: 0.25 around the segment, 0.8 for an operator sign; each row is centred)
+    \begin{scope}[xshift=12*0.6cm]
+      % [3, 4] + [5, 6] + [7]
+      \piece{0}{0}{2}{strip}
+      \piece{0.25}{3}{4}{seg} \opat{5.65}
+      \piece{1.05}{5}{6}{seg} \opat{8.45}
+      \piece{1.85}{7}{7}{seg}
+      \piece{2.1}{8}{9}{strip}
+      % [3, 5] + [6, 7]
+      \begin{scope}[yshift=-0.92cm]
+        \piece{0.4}{0}{2}{strip}
+        \piece{0.65}{3}{5}{seg} \opat{7.05}
+        \piece{1.45}{6}{7}{seg}
+        \piece{1.7}{8}{9}{strip}
+      \end{scope}
+      % [3] + [4, 6] + [7]
+      \begin{scope}[yshift=-1.84cm]
+        \piece{0}{0}{2}{strip}
+        \piece{0.25}{3}{3}{seg} \opat{4.65}
+        \piece{1.05}{4}{6}{seg} \opat{8.45}
+        \piece{1.85}{7}{7}{seg}
+        \piece{2.1}{8}{9}{strip}
+      \end{scope}
+      \node[say] at (6.05, -2.29)
+        {{\sffamily\bfseries $\oplus$ is associative}\\We can group the elements in many ways.};
+    \end{scope}
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+At first sight, grouping the elements differently does not seem to help.\\
+We still use $\oplus$ exactly $r - l$ times, first inside each group and then to combine the groups.\\
+But it is what lets us \emph{precompute} the results of some groups.\\
+A precomputed group can then be reused by every segment that contains it.
+
+% the same space above and below the two columns
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=0.47cm, y=1cm,
+      strip/.style={draw=ink!35, line width=0.5pt, fill=ink!4, rounded corners=3pt},
+      pre/.style={draw=accent, line width=0.5pt, fill=accent!15, rounded corners=3pt},
+      one/.style={draw=note, line width=0.5pt, fill=note!15, rounded corners=3pt},
+      cut/.style={draw=ink!18, line width=0.4pt},
+      rowname/.style={font=\small, text=muted},
+      say/.style={font=\small, anchor=north, align=center}]
+    % Cells sit in groups of g (width 1, a gap of 0.25 inside a group, 0.7 between groups),
+    % so precomputed groups line up with the bottom row.
+    % \cellx{g}{i}: the left edge of cell i, stored in \cx
+    \newcommand\cellx[2]{\pgfmathsetmacro\cx{(1.25*#1 + 0.45)*floor(#2/#1) + 1.25*mod(#2, #1)}}
+    % \piece{g}{L}{R}{style}: cells a_L, ..., a_R of one group as one strip
+    \newcommand\piece[4]{%
+      \cellx{#1}{#2}\let\xl\cx
+      \cellx{#1}{#3}%
+      \path[#4] (\xl, -0.3) rectangle (\cx + 1, 0.3);
+      \foreach \i in {#2,...,#3} {%
+        \cellx{#1}{\i}%
+        \ifnum\i>#2 \draw[cut] (\cx - 0.125, -0.3) -- (\cx - 0.125, 0.3); \fi
+        \node[font=\footnotesize] at (\cx + 0.5, 0) {$a_{\i}$};
+      }}
+    % \opat{g}{j}: the operator sign in the gap between groups, just before cell j
+    \newcommand\opat[2]{\cellx{#1}{#2}\node[font=\small] at (\cx - 0.35, 0) {$\oplus$};}
+    % row names in the middle, shared by both columns (the left column is 14.05 wide)
+    \foreach \y/\s in {0/{[0, 6]}, -0.86/{[2, 5]}, -1.72/{[3, 8]}}
+      \node[rowname] at (16.05, \y) {$\s$};
+    \node[rowname, font=\scriptsize\sffamily] at (16.05, -2.82) {precomputed};
+    % left: precompute every 2 elements
+    \piece{2}{0}{1}{pre} \opat{2}{2} \piece{2}{2}{3}{pre} \opat{2}{4} \piece{2}{4}{5}{pre}
+    \opat{2}{6} \piece{2}{6}{6}{one} \piece{2}{7}{7}{strip} \piece{2}{8}{9}{strip}
+    \begin{scope}[yshift=-0.86cm]
+      \piece{2}{0}{1}{strip} \piece{2}{2}{3}{pre} \opat{2}{4} \piece{2}{4}{5}{pre}
+      \piece{2}{6}{7}{strip} \piece{2}{8}{9}{strip}
+    \end{scope}
+    \begin{scope}[yshift=-1.72cm]
+      \piece{2}{0}{1}{strip} \piece{2}{2}{2}{strip} \piece{2}{3}{3}{one} \opat{2}{4}
+      \piece{2}{4}{5}{pre} \opat{2}{6} \piece{2}{6}{7}{pre} \opat{2}{8} \piece{2}{8}{8}{one}
+      \piece{2}{9}{9}{strip}
+    \end{scope}
+    \begin{scope}[yshift=-2.82cm]
+      \piece{2}{0}{1}{pre} \piece{2}{2}{3}{pre} \piece{2}{4}{5}{pre}
+      \piece{2}{6}{7}{pre} \piece{2}{8}{9}{pre}
+    \end{scope}
+    \node[say] at (7.025, -3.37)
+      {\sffamily\bfseries Precompute every 2 elements};
+    % right: precompute every 3 elements (13.6 wide)
+    \begin{scope}[xshift=18.05*0.47cm]
+      \piece{3}{0}{2}{pre} \opat{3}{3} \piece{3}{3}{5}{pre} \opat{3}{6} \piece{3}{6}{6}{one}
+      \piece{3}{7}{8}{strip} \piece{3}{9}{9}{strip}
+      \begin{scope}[yshift=-0.86cm]
+        \piece{3}{0}{1}{strip} \piece{3}{2}{2}{one} \opat{3}{3} \piece{3}{3}{5}{pre}
+        \piece{3}{6}{8}{strip} \piece{3}{9}{9}{strip}
+      \end{scope}
+      \begin{scope}[yshift=-1.72cm]
+        \piece{3}{0}{2}{strip} \piece{3}{3}{5}{pre} \opat{3}{6} \piece{3}{6}{8}{pre}
+        \piece{3}{9}{9}{strip}
+      \end{scope}
+      \begin{scope}[yshift=-2.82cm]
+        \piece{3}{0}{2}{pre} \piece{3}{3}{5}{pre} \piece{3}{6}{8}{pre} \piece{3}{9}{9}{pre}
+      \end{scope}
+      \node[say] at (6.8, -3.37)
+        {\sffamily\bfseries Precompute every 3 elements};
+    \end{scope}
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+Say we precompute every $g$ elements, like $g = 2$ and $g = 3$ above.\\
+Combining the whole array takes $n - 1$ uses of $\oplus$, and $\lceil n/g \rceil - 1$ of them combine the groups.\\
+Precomputing skips those, so it takes $n - \lceil n/g \rceil$ uses, and we do it only once.
+
+Each segment $[l, r]$ contains at most $(r - l + 1)/g$ whole groups.\\
+The rest are single elements at its ends, shown in blue, at most $g - 1$ on each side.\\
+So computing $f([l, r])$ uses $\oplus$ fewer than $(r - l + 1)/g + 2g$ times, instead of $r - l$.\\
+A larger $g$ means fewer whole groups, but the $2g$ for the ends grows with it.
+
+A segment tree avoids this trade-off by precomputing groups of different sizes.\\
+The word \emph{tree} in its name comes from how these groups are chosen.\\
+Each group is itself a segment, hence the name \emph{segment tree}.
+
+We will see how a segment tree chooses these groups and uses them to compute $f([l, r])$.\\
+We will also see how to update the groups when an element of $a$ changes.\\
+For simplicity, we assume the elements are integers and $\oplus$ is addition.\\
+But the same ideas work for any kind of element and any associative $\oplus$.
+
+\clearpage
+
+\section{Tree Structure}
+
+Imagine we have an array $a$ of $n$ integers, $a_0, a_1, \dots, a_{n-1}$.\\
+Let us see how its segment tree chooses the groups to precompute.
+
+A segment tree is a binary tree that follows these rules:
+\begin{itemize}
+  \item Every \emph{node} covers a segment $[L, R]$.
+  \item Every node stores $f([L, R])$ for the segment it covers.
+  \item The \emph{root} covers the whole array, $[0, n - 1]$.
+  \item A node with $L < R$ is split at $M = \lfloor (L + R)/2 \rfloor$ into two \emph{children}.
+  \begin{itemize}
+    \item The \emph{left child} covers $[L, M]$ and stores $f([L, M])$.
+    \item The \emph{right child} covers $[M + 1, R]$ and stores $f([M + 1, R])$.
+    \item The node is their \emph{parent} and combines them, $f([L, R]) = f([L, M]) + f([M + 1, R])$.
+  \end{itemize}
+  \item A node with $L = R$ is not split. It is a \emph{leaf}, and it stores $f([L, L]) = a_L$.
+\end{itemize}
+
+For example, this is the segment tree of $a = 5, 8, 6, 3, 2, 7, 2, 6, 4, 1$, with $n = 10$.
+
+\begin{figure}[ht]
+  \centering
+  \begin{tikzpicture}[x=0.8cm, y=1cm,
+      seg/.style={draw=ink!35, line width=0.6pt, fill=ink!4, rounded corners=3pt},
+      leaf/.style={draw=accent, line width=0.8pt, fill=accent!10, rounded corners=3pt},
+      cut/.style={draw=ink!18, line width=0.4pt},
+      edge/.style={draw=ink!55, line width=0.8pt},
+      drop/.style={draw=accent!45, line width=0.6pt, densely dotted},
+      idx/.style={font=\sffamily\tiny, text=muted},
+      side/.style={font=\small, text=muted},
+      side head/.style={font=\sffamily\small\bfseries, text=muted,
+        text height=1.6ex, text depth=0.4ex},
+      halve/.style={-{Stealth[length=4pt]}, draw=muted, line width=0.6pt}]
+    \def\avals{{5, 8, 6, 3, 2, 7, 2, 6, 4, 1}}  % the array a; every sum below is computed from it
+    % \segtree{row}{L}{R}: draws node [L, R] on the given row as one box holding the sum
+    % of a_L, ..., a_R, then links it to its two halves and draws them on the next row.
+    % A leaf gets a dotted line down to its element in the array below the tree.
+    % Rows are \rowgap apart; a box is 0.68 tall and loses 0.12 at each end.
+    % The array's top edge sits 0.74 below the deepest row's boxes, at \arraytop.
+    \def\rowgap{1.25}
+    \pgfmathsetmacro\arraytop{-4*\rowgap - 1.08}
+    \newcommand\segtree[3]{{%
+      \pgfmathsetmacro\segy{-\rowgap*#1}%
+      \xdef\segsum{0}%
+      \foreach \i in {#2,...,#3} {%
+        \pgfmathtruncatemacro\segacc{\segsum + \avals[\i]}\xdef\segsum{\segacc}}%
+      \ifnum#2=#3
+        \draw[drop] (#2+0.5, \segy-0.34) -- (#2+0.5, \arraytop);
+        \path[leaf] (#2+0.12, \segy-0.34) rectangle (#3+0.88, \segy+0.34);
+      \else
+        \path[seg]  (#2+0.12, \segy-0.34) rectangle (#3+0.88, \segy+0.34);
+      \fi
+      \node[font=\sffamily\small] at ({(#2+#3+1)/2}, \segy) {\segsum};
+      \ifnum#2<#3
+        \pgfmathtruncatemacro\segm{(#2+#3)/2}%
+        \pgfmathtruncatemacro\segmm{\segm+1}%
+        \pgfmathtruncatemacro\segrow{#1+1}%
+        % edges run from the middle of the parent's bottom to the middle of each child's top
+        \draw[edge] ({(#2+#3+1)/2}, \segy-0.34) -- ({(#2+\segm+1)/2}, \segy-\rowgap+0.34);
+        \draw[edge] ({(#2+#3+1)/2}, \segy-0.34) -- ({(\segmm+#3+1)/2}, \segy-\rowgap+0.34);
+        \edef\segrecurse{\noexpand\segtree{\segrow}{#2}{\segm}%
+                         \noexpand\segtree{\segrow}{\segmm}{#3}}%
+        \segrecurse
+      \fi}}
+    \segtree{0}{0}{9}
+    % the array a below the tree, with its indices underneath
+    \path[draw=ink!35, line width=0.6pt, fill=white, rounded corners=3pt]
+      (0.12, \arraytop-0.68) rectangle (9.88, \arraytop);
+    \foreach \i in {0, ..., 9} {
+      \ifnum\i>0 \draw[cut] (\i, \arraytop-0.68) -- (\i, \arraytop); \fi
+      \pgfmathtruncatemacro\v{\avals[\i]}
+      \node[font=\sffamily\small] at ({\i + 0.5 + 0.06*(\i==0) - 0.06*(\i==9)}, \arraytop-0.34) {\v};
+      \node[idx] at (\i + 0.5, \arraytop-0.94) {\i};
+    }
+    \node[anchor=east] at (-0.1, \arraytop-0.34) {$a$};
+    % left: the depth of each row; right: the sizes of its segments, halving each
+    % row (an odd size splits into a bigger left half and a smaller right half)
+    \node[side head] at (-1.8, 0.95) {depth};
+    \foreach \d in {0, 1, 2, 3}
+      \node[side] at (-1.8, -\rowgap*\d) {$\d$};
+    \node[side, text=accent] (deepest) at (-1.8, -4*\rowgap) {$4 = \lceil \log_2 n \rceil$};
+    \node[side head] at (11.6, 0.95) {size};
+    \node[side] at (11.6, 0)            {$n = 10$};
+    \node[side] at (11.6, -\rowgap)     {$5$};
+    \node[side] at (11.6, -2*\rowgap)   {$3$ or $2$};
+    \node[side] at (11.6, -3*\rowgap)   {$2$ or $1$};
+    \node[side, text=accent] at (11.6, -4*\rowgap) {$1$};
+    \foreach \k in {0, 1, 2, 3}
+      \draw[halve] (11.6, -\rowgap*\k - 0.3) -- (11.6, -\rowgap*\k - \rowgap + 0.3)
+        node[midway, right, font=\scriptsize, text=muted] {$\div 2$};
+    % mirror the left column's width on the right, so the tree stays centred on the page
+    \path let \p1 = (deepest.west) in ({8cm - \x1}, 0);
+  \end{tikzpicture}
+  \caption{The segment tree when the operation is addition.}
+  \label{fig:structure}
+\end{figure}
+
+The \emph{depth} of a node is how many levels it is below the root, so the root has depth $0$.\\
+A node at depth $d$ covers at most $\lceil n / 2^d \rceil$ elements (each level halves the size, rounding up).\\
+The leftmost node at depth $d$ covers $\lceil n / 2^d \rceil$ elements (left children get the bigger half).\\
+This size first reaches $1$ when $2^d \ge n$, so the deepest leaves are at depth exactly $\lceil \log_2 n \rceil$.
+
+Each split turns one segment into two.\\
+Turning a single root into $n$ leaves therefore takes $n - 1$ splits.\\
+Each split happens at one non-leaf node, so the tree has $n + (n - 1) = 2n - 1$ nodes.
+
+In the next sections, we will see that:
+\begin{itemize}
+  \item Building the tree takes $O(n)$ time.
+  \item Any $f([l, r])$ can be computed by combining at most $2\lceil \log_2 n \rceil$ nodes.
+  \item Updating $a_i$ only changes the nodes that cover $i$, at most $\lceil \log_2 n \rceil + 1$ of them.
+\end{itemize}
+
+\clearpage
+
+\section{Building the Tree}
+
+The easiest way to build a segment tree is to apply these rules recursively from the root:
+\begin{itemize}
+  \item If $L = R$, the node is a leaf, and we store $f([L, L]) = a_L$.
+  \item If $L < R$, we split the node at $M = \lfloor (L + R)/2 \rfloor$.
+  \begin{itemize}
+    \item We build the left child $[L, M]$ with these same rules.
+    \item We build the right child $[M + 1, R]$ with these same rules.
+    \item We store $f([L, R]) = f([L, M]) + f([M + 1, R])$.
+  \end{itemize}
+\end{itemize}
+A node is stored only after both of its children, since its value is the sum of theirs.
+
+For example, this is how the tree of $a = 5, 8, 6, 3, 2$ is built, one step at a time.
+
+% the same space above and below the steps
+\vspace{6pt}
+{\centering
+  % yellow for the nodes a step needs (local to this picture)
+  \definecolor{need}{HTML}{CA8A04}\definecolor{needfill}{HTML}{FACC15}
+  \begin{tikzpicture}[x=1cm, y=1cm,
+      edge/.style={draw=ink!45, line width=0.6pt},
+      says/.style={font=\footnotesize, anchor=north},
+      num/.style={circle, fill=ink!75, text=white, inner sep=0pt, minimum size=0.38cm,
+        font=\sffamily\bfseries\scriptsize},
+      key/.style={font=\footnotesize, anchor=west}]
+    % Each step is a small tree of 5 leaves, 3.4 wide (leaves 0.68 apart), four steps to a row.
+    % Rows of the tree are \lv apart and a box is 0.42 tall; rows of steps are \stepgap apart.
+    % Its nodes, in order: [0, 4], [0, 2], [3, 4], [0, 1], [2, 2], [3, 3], [4, 4], [0, 0], [1, 1].
+    % \bstep{number}{column}{row}{states}{current}{text}: states lists each node's colour in that
+    % order (0 not reached, 1 being built, 2 needed, 3 stored); current is the node acted on.
+    \def\lv{0.72}
+    \def\stepgap{3.585}
+    \newcommand\bstep[6]{%
+      \begin{scope}[shift={(3.8667*#2, -\stepgap*#3)}]
+        % each edge runs from the middle of the parent's bottom to the middle of the child's top
+        \foreach \pl/\pr/\pd/\cl/\cr in
+            {0/4/0/0/2, 0/4/0/3/4, 0/2/1/0/1, 0/2/1/2/2, 3/4/1/3/3, 3/4/1/4/4, 0/1/2/0/0, 0/1/2/1/1}
+          \draw[edge] ({(\pl + \pr + 1)*0.34}, -\lv*\pd - 0.21)
+            -- ({(\cl + \cr + 1)*0.34}, -\lv*\pd - \lv + 0.21);
+        \foreach \L/\R/\d/\v [count=\k from 0] in
+            {0/4/0/24, 0/2/1/19, 3/4/1/5, 0/1/2/13, 2/2/2/6, 3/3/2/3, 4/4/2/2, 0/0/3/5, 1/1/3/8} {
+          \pgfmathtruncatemacro\st{{#4}[\k]}
+          \ifcase\st \def\dc{ink!35}\def\fc{ink!4}\or \def\dc{note}\def\fc{note!25}%
+          \or \def\dc{need}\def\fc{needfill!35}\or \def\dc{accent}\def\fc{accent!12}\fi
+          \ifnum\k=#5 \def\lw{1.6pt}\else \def\lw{0.6pt}\fi
+          \path[draw=\dc, fill=\fc, line width=\lw, rounded corners=2.5pt]
+            (\L*0.68 + 0.06, -\lv*\d - 0.21) rectangle (\R*0.68 + 0.62, -\lv*\d + 0.21);
+          \ifnum\st=3 \node[font=\sffamily\small] at ({(\L + \R + 1)*0.34}, -\lv*\d) {\v}; \fi
+        }
+        % the text, with the step number in a circle on its left; the pair is centred
+        \node[says] (say) at (1.94, -3*\lv - 0.36) {#6};
+        \node[num, anchor=base] at ([xshift=-0.24cm]say.base west) {#1};
+      \end{scope}}
+    \bstep{1}{0}{0}{1,2,2,0,0,0,0,0,0}{0}{Build $[0, 4]$}
+    \bstep{2}{1}{0}{1,1,2,2,2,0,0,0,0}{1}{Build $[0, 2]$}
+    \bstep{3}{2}{0}{1,1,2,1,2,0,0,2,2}{3}{Build $[0, 1]$}
+    \bstep{4}{3}{0}{1,1,2,1,2,0,0,3,2}{7}{Store $a_0 = 5$}
+    \bstep{5}{0}{1}{1,1,2,1,2,0,0,3,3}{8}{Store $a_1 = 8$}
+    \bstep{6}{1}{1}{1,1,2,3,2,0,0,3,3}{3}{Store $5 + 8 = 13$}
+    \bstep{7}{2}{1}{1,1,2,3,3,0,0,3,3}{4}{Store $a_2 = 6$}
+    \bstep{8}{3}{1}{1,3,2,3,3,0,0,3,3}{1}{Store $13 + 6 = 19$}
+    \bstep{9}{0}{2}{1,3,1,3,3,2,2,3,3}{2}{Build $[3, 4]$}
+    \bstep{10}{1}{2}{1,3,1,3,3,3,2,3,3}{5}{Store $a_3 = 3$}
+    \bstep{11}{2}{2}{1,3,1,3,3,3,3,3,3}{6}{Store $a_4 = 2$}
+    \bstep{12}{3}{2}{1,3,3,3,3,3,3,3,3}{2}{Store $3 + 2 = 5$}
+    \bstep{13}{0}{3}{3,3,3,3,3,3,3,3,3}{0}{Store $19 + 5 = 24$}
+    % the colour key, in the three free slots next to the last step
+    \begin{scope}[shift={(4.9, -3*\stepgap - 0.1)}]
+      \foreach \y/\dc/\fc/\txt in {-0.45/note/note!25/being built,
+          -1.05/need/needfill!35/needed by its parent, -1.65/accent/accent!12/stored} {
+        \path[draw=\dc, fill=\fc, line width=0.6pt, rounded corners=2pt]
+          (0, \y - 0.15) rectangle (0.5, \y + 0.15);
+        \node[key] at (0.65, \y) {\txt};
+      }
+      \path[draw=ink!35, fill=ink!4, line width=0.6pt, rounded corners=2pt]
+        (5, -0.6) rectangle (5.5, -0.3);
+      \node[key] at (5.65, -0.45) {not reached yet};
+      \path[draw=ink!60, fill=white, line width=1.6pt, rounded corners=2pt]
+        (5, -1.2) rectangle (5.5, -0.9);
+      \node[key] at (5.65, -1.05) {the node of this step};
+    \end{scope}
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+Every node is built exactly once, and the tree has $2n - 1$ nodes.\\
+Each of the $n$ leaves copies one element, and each of the $n - 1$ others does one addition.\\
+So the build does exactly $n - 1$ additions, the same as summing the whole array once.\\
+Each node does a fixed amount of work, so the whole build takes $O(n)$ time.
+
+The tree stores one value per node, $2n - 1$ values in total, so it needs $O(n)$ memory.\\
+The calls in progress are the blue nodes, and they always form a path from the root.\\
+This path has at most $\lceil \log_2 n \rceil + 1$ nodes, so the recursion needs only $O(\log n)$ extra memory.
+
+\clearpage
+
+% small inline boxes drawn like the nodes of the range query figure
+\newcommand\swatchbox[1]{\tikz[baseline=0pt]{#1}}
+\def\swbox{(0, -0.08em) rectangle (1.4em, 0.72em)}
+\newcommand\swinside{\swatchbox{\path[draw=accent, line width=0.8pt, fill=accent!15, rounded corners=1.5pt] \swbox;}}
+% \swpartly{from}{to}: the part of the box in [l, r] runs from `from' to `to' (in em, out of 1.4)
+\newcommand\swpartly[2]{\swatchbox{%
+  \begin{scope}\clip[rounded corners=1.5pt] \swbox; \fill[hot!25] (#1em, -0.08em) rectangle (#2em, 0.72em);\end{scope}
+  \path[draw=ink!45, line width=0.6pt, rounded corners=1.5pt] \swbox;}}
+% the three ways a node can be partly inside: [l, r] covers its left end, its middle, or its right end
+\newcommand\swpartlyall{\swpartly{0}{0.9}\kern0.3em\swpartly{0.4}{1}\kern0.3em\swpartly{0.5}{1.4}}
+\newcommand\swgrey{\swatchbox{\path[draw=ink!20, line width=0.6pt, fill=ink!3, rounded corners=1.5pt] \swbox;}}
+\newcommand\swskip{\swatchbox{%
+  \path[draw=ink!20, line width=0.6pt, fill=ink!3, rounded corners=1.5pt] \swbox;
+  \begin{scope}\clip[rounded corners=1.5pt] \swbox; \draw[warn, line width=0.6pt] (0, -0.08em) -- (1.4em, 0.72em);\end{scope}}}
+\newcommand\swedge{\swatchbox{\draw[draw=ink!70, line width=1.6pt] (0, 0.32em) -- (1.4em, 0.32em);}}
+
+\section{Range Query}
+
+A \emph{range query} asks for $f([l, r])$, which here is the sum $\sum_{i=l}^{r} a_i$.\\
+The nodes already store the results of some segments, precomputed during the build.\\
+So we just find the nodes that together cover exactly $[l, r]$ and combine their results.
+
+For example, this is how we find the nodes for $[1, 8]$ and $[6, 8]$.
+
+% the tree of Figure 1 twice, each with a different query [l, r] drawn above its root
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=0.7cm, y=1cm,
+      box/.style={rounded corners=3pt},
+      inside/.style={box, draw=accent, line width=0.8pt, fill=accent!15},
+      partly/.style={box, draw=ink!45, line width=0.6pt},
+      outside/.style={box, draw=ink!15, line width=0.6pt, fill=ink!3},
+      band/.style={fill=hot!25},
+      cut/.style={draw=ink!18, line width=0.4pt},
+      walked/.style={draw=ink!70, line width=1.6pt},
+      unwalked/.style={draw=ink!20, line width=0.8pt},
+      skipped/.style={draw=warn, line width=0.8pt},
+      drop/.style={line width=0.6pt, densely dotted},
+      idx/.style={font=\sffamily\tiny, text=muted}]
+    \def\avals{{5, 8, 6, 3, 2, 7, 2, 6, 4, 1}}
+    \def\rowgap{1.25}  % the same as Figure 1
+    % tighter than Figure 1 above the root and below the deepest row, to fit the page:
+    % the array sits 0.36 below the deepest boxes and is 0.56 tall
+    \pgfmathsetmacro\arraytop{-4*\rowgap - 0.70}
+    % \segabove is 1 below an inside node, where the query never looks
+    \def\segabove{0}
+    % \segparent is the kind of the node's parent (the root has none)
+    \def\segparent{0}
+    % \segkind{L}{R}: sets \segk to 2 if [L, R] is inside [\ql, \qr], to 1 if it is
+    % partly inside, and to 0 if it is outside or lies below an inside node
+    \newcommand\segkind[2]{%
+      \def\segk{1}%
+      \ifnum#2<\ql \def\segk{0}\fi
+      \ifnum#1>\qr \def\segk{0}\fi
+      \ifnum#1<\ql \else \ifnum#2>\qr \else \def\segk{2}\fi \fi
+      \ifnum\segabove=1 \def\segk{0}\fi}
+    % \segtree{row}{L}{R}: the same recursive macro as in Figure 1, coloured by kind
+    \newcommand\segtree[3]{{%
+      \pgfmathsetmacro\segy{-\rowgap*#1}%
+      \xdef\segsum{0}%
+      \foreach \i in {#2,...,#3} {%
+        \pgfmathtruncatemacro\segacc{\segsum + \avals[\i]}\xdef\segsum{\segacc}}%
+      \segkind{#2}{#3}%
+      \ifnum#2=#3
+        \edef\segdrop{\ifnum\segk=2 accent!45\else ink!20\fi}%
+        \draw[drop, draw=\segdrop] (#2+0.5, \segy-0.34) -- (#2+0.5, \arraytop);
+      \fi
+      \ifcase\segk
+        \def\segtext{ink!30}%
+        \path[outside] (#2+0.12, \segy-0.34) rectangle (#3+0.88, \segy+0.34);
+      \or
+        \def\segtext{ink}%
+        % shade only the part of the node that lies in [l, r]
+        \pgfmathtruncatemacro\seglo{max(#2, \ql)}%
+        \pgfmathtruncatemacro\seghi{min(#3, \qr) + 1}%
+        \begin{scope}
+          \clip[box] (#2+0.12, \segy-0.34) rectangle (#3+0.88, \segy+0.34);
+          \path[band] (\seglo, \segy-0.34) rectangle (\seghi, \segy+0.34);
+        \end{scope}
+        \path[partly] (#2+0.12, \segy-0.34) rectangle (#3+0.88, \segy+0.34);
+      \or
+        \def\segtext{ink}%
+        \path[inside] (#2+0.12, \segy-0.34) rectangle (#3+0.88, \segy+0.34);
+        \def\segabove{1}%
+      \fi
+      % an outside child of a partly inside node is checked but not visited, so cross it out
+      % (under its number, so the number stays readable)
+      \ifnum\segk=0 \ifnum\segparent=1
+        \begin{scope}
+          \clip[box] (#2+0.12, \segy-0.34) rectangle (#3+0.88, \segy+0.34);
+          \draw[skipped] (#2+0.12, \segy-0.34) -- (#3+0.88, \segy+0.34);
+        \end{scope}
+      \fi\fi
+      \node[font=\sffamily\small, text=\segtext] at ({(#2+#3+1)/2}, \segy) {\segsum};
+      \ifnum#2<#3
+        \pgfmathtruncatemacro\segm{(#2+#3)/2}%
+        \pgfmathtruncatemacro\segmm{\segm+1}%
+        \pgfmathtruncatemacro\segrow{#1+1}%
+        % an edge is bold only from a partly inside node to a child that is not outside
+        \let\segself\segk
+        \segkind{#2}{\segm}%
+        \edef\segedge{\ifnum\segself=1 \ifnum\segk=0 unwalked\else walked\fi\else unwalked\fi}%
+        \draw[\segedge] ({(#2+#3+1)/2}, \segy-0.34) -- ({(#2+\segm+1)/2}, \segy-\rowgap+0.34);
+        \segkind{\segmm}{#3}%
+        \edef\segedge{\ifnum\segself=1 \ifnum\segk=0 unwalked\else walked\fi\else unwalked\fi}%
+        \draw[\segedge] ({(#2+#3+1)/2}, \segy-0.34) -- ({(\segmm+#3+1)/2}, \segy-\rowgap+0.34);
+        \let\segparent\segself
+        \edef\segrecurse{\noexpand\segtree{\segrow}{#2}{\segm}%
+                         \noexpand\segtree{\segrow}{\segmm}{#3}}%
+        \segrecurse
+      \fi}}
+    % the query [\ql, \qr] as a solid bar above the root
+    \newcommand\segquery{%
+      \path[box, fill=accent] (\ql+0.12, 0.47) rectangle (\qr+0.88, 0.87);
+      \node[text=white, font=\small] at ({(\ql+\qr+1)/2}, 0.67) {$[\ql, \qr]$};}
+    % the array a below the tree, with its indices underneath
+    \newcommand\segarray{%
+      \path[draw=ink!35, line width=0.6pt, fill=white, rounded corners=3pt]
+        (0.12, \arraytop-0.56) rectangle (9.88, \arraytop);
+      \foreach \i in {0, ..., 9} {
+        \ifnum\i>0 \draw[cut] (\i, \arraytop-0.56) -- (\i, \arraytop); \fi
+        \pgfmathtruncatemacro\v{\avals[\i]}
+        \node[font=\sffamily\small] at ({\i + 0.5 + 0.06*(\i==0) - 0.06*(\i==9)}, \arraytop-0.28) {\v};
+        \node[idx, inner sep=0pt] at (\i + 0.5, \arraytop-0.74) {\i};
+      }}
+    \def\ql{1}\def\qr{8}
+    \segquery\segtree{0}{0}{9}\segarray
+    \begin{scope}[xshift=11.6*0.7cm]
+      \def\ql{6}\def\qr{8}
+      \segquery\segtree{0}{0}{9}\segarray
+    \end{scope}
+    % one label for both arrays, halfway between them
+    \node at (10.8, \arraytop-0.28) {$a$};
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+To find these nodes, we traverse the tree starting from the root.\\
+The root covers the whole array, so it contains all of $[l, r]$.\\
+If $[l, r] = [0, n - 1]$, we use the root. Otherwise, the nodes we need are below it.
+
+Say we are at a node $[L, R]$ with some elements in $[l, r]$. We follow these rules recursively:
+\begin{itemize}
+  \item If all of $[L, R]$ lies in $[l, r]$, the node is \emph{inside} \swinside.
+  \begin{itemize}
+    \item We use its stored $f([L, R])$ and stop there.
+  \end{itemize}
+  \item Otherwise, the node is \emph{partly inside} \swpartlyall.
+  \begin{itemize}
+    \item It is split at $M = \lfloor (L + R)/2 \rfloor$ into two children.
+    \item We check its left child $[L, M]$.
+    \begin{itemize}
+      \item If $l \le M$, it has some elements in $[l, r]$, so we visit it.
+      \item Otherwise, it has no elements in $[l, r]$, so we skip it \swskip.
+    \end{itemize}
+    \item We check its right child $[M + 1, R]$.
+    \begin{itemize}
+      \item If $r > M$, it has some elements in $[l, r]$, so we visit it.
+      \item Otherwise, it has no elements in $[l, r]$, so we skip it \swskip.
+    \end{itemize}
+  \end{itemize}
+\end{itemize}
+The bold edges \swedge\ show the paths we take, and the grey nodes \swgrey\ are never visited.
+
+Every node we visit has some elements in $[l, r]$, so it is either inside or partly inside.\\
+This is true for the root, and we only visit children that have some elements in $[l, r]$.\\
+A partly inside node crosses an end of $[l, r]$, so it contains $l - 1$ and $l$, or $r$ and $r + 1$.\\
+Nodes at the same depth do not overlap, so each depth has at most two partly inside nodes.\\
+Every node we visit, except the root, is a child of a partly inside node.\\
+So we visit at most four nodes per depth, and the whole query takes $O(\log n)$ time.
+
+A partly inside node has at most one inside child, since one child holds $l - 1$ or $r + 1$.\\
+So each depth below the root has at most two inside nodes, $2\lceil \log_2 n \rceil$ in total.
+
+\clearpage
+
+\section{Point Update}
+
+A \emph{point update} changes one element of $a$, setting $a_i$ to a new value $v$.\\
+Every node that covers $i$ stores a result that includes $a_i$, so that result is now out of date.\\
+We must recompute exactly those nodes. Every other node stays the same.
+
+For example, this is what changes when we set $a_6$ from $2$ to $5$.
+
+% the tree of Figure 1 twice, before and after setting a_6 from 2 to 5
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=0.7cm, y=1cm,
+      box/.style={rounded corners=3pt},
+      stale/.style={box, draw=hot, line width=0.8pt, fill=white},
+      fresh/.style={box, draw=hot, line width=0.8pt, fill=hot!25},
+      other/.style={box, draw=ink!15, line width=0.6pt, fill=ink!3},
+      cut/.style={draw=ink!18, line width=0.4pt},
+      walked/.style={draw=ink!70, line width=1.6pt},
+      unwalked/.style={draw=ink!20, line width=0.8pt},
+      drop/.style={line width=0.6pt, densely dotted},
+      idx/.style={font=\sffamily\tiny, text=muted},
+      title/.style={font=\sffamily\bfseries\small}]
+    \def\ui{6}         % the index that changes
+    \def\rowgap{1.25}  % the same as Figure 1
+    % the array sits 0.36 below the deepest boxes and is 0.56 tall, as in the range query figure
+    \pgfmathsetmacro\arraytop{-4*\rowgap - 0.70}
+    % \segtree{row}{L}{R}: the same recursive macro as in Figure 1. A node that covers \ui is
+    % drawn in \segpath (stale before the update, fresh after it); every other node is grey.
+    % \segbold is walked or unwalked, for the edges between two nodes that cover \ui.
+    \newcommand\segtree[3]{{%
+      \pgfmathsetmacro\segy{-\rowgap*#1}%
+      \xdef\segsum{0}%
+      \foreach \i in {#2,...,#3} {%
+        \pgfmathtruncatemacro\segacc{\segsum + \avals[\i]}\xdef\segsum{\segacc}}%
+      \def\segon{0}%
+      \ifnum#2>\ui\else\ifnum#3<\ui\else\def\segon{1}\fi\fi
+      \ifnum#2=#3
+        \edef\segdrop{\ifnum\segon=1 hot!60\else ink!20\fi}%
+        \draw[drop, draw=\segdrop] (#2+0.5, \segy-0.34) -- (#2+0.5, \arraytop);
+      \fi
+      \ifnum\segon=1
+        \path[\segpath] (#2+0.12, \segy-0.34) rectangle (#3+0.88, \segy+0.34);
+        \def\segtext{ink}%
+      \else
+        \path[other] (#2+0.12, \segy-0.34) rectangle (#3+0.88, \segy+0.34);
+        \def\segtext{ink!30}%
+      \fi
+      \node[font=\sffamily\small, text=\segtext] at ({(#2+#3+1)/2}, \segy) {\segsum};
+      \ifnum#2<#3
+        \pgfmathtruncatemacro\segm{(#2+#3)/2}%
+        \pgfmathtruncatemacro\segmm{\segm+1}%
+        \pgfmathtruncatemacro\segrow{#1+1}%
+        % the edge into the child that covers \ui follows the path; the other edge is light
+        \edef\segleft{\ifnum\segon=1 \ifnum\ui>\segm unwalked\else \segbold\fi\else unwalked\fi}%
+        \edef\segright{\ifnum\segon=1 \ifnum\ui>\segm \segbold\else unwalked\fi\else unwalked\fi}%
+        \draw[\segleft] ({(#2+#3+1)/2}, \segy-0.34) -- ({(#2+\segm+1)/2}, \segy-\rowgap+0.34);
+        \draw[\segright] ({(#2+#3+1)/2}, \segy-0.34) -- ({(\segmm+#3+1)/2}, \segy-\rowgap+0.34);
+        \edef\segrecurse{\noexpand\segtree{\segrow}{#2}{\segm}%
+                         \noexpand\segtree{\segrow}{\segmm}{#3}}%
+        \segrecurse
+      \fi}}
+    % the array a below the tree, with its indices underneath; cell \ui is drawn like its leaf
+    \newcommand\segarray{%
+      \path[draw=ink!35, line width=0.6pt, fill=white, rounded corners=3pt]
+        (0.12, \arraytop-0.56) rectangle (9.88, \arraytop);
+      \path[\segpath, rounded corners=2pt] (\ui+0.08, \arraytop-0.5) rectangle (\ui+0.92, \arraytop-0.06);
+      \foreach \i in {0, ..., 9} {
+        \ifnum\i>0 \draw[cut] (\i, \arraytop-0.56) -- (\i, \arraytop); \fi
+        \pgfmathtruncatemacro\v{\avals[\i]}
+        \node[font=\sffamily\small] at ({\i + 0.5 + 0.06*(\i==0) - 0.06*(\i==9)}, \arraytop-0.28) {\v};
+        \node[idx, inner sep=0pt] at (\i + 0.5, \arraytop-0.74) {\i};
+      }}
+    % left: before the update, the nodes that cover 6 are out of date
+    \def\avals{{5, 8, 6, 3, 2, 7, 2, 6, 4, 1}}
+    \def\segpath{stale}\def\segbold{unwalked}
+    \node[title] at (5, 0.72) {Before};
+    \segtree{0}{0}{9}\segarray
+    % right: after the update, the same nodes hold their new results
+    \begin{scope}[xshift=11.6*0.7cm]
+      \def\avals{{5, 8, 6, 3, 2, 7, 5, 6, 4, 1}}
+      \def\segpath{fresh}\def\segbold{walked}
+      \node[title] at (5, 0.72) {After};
+      \segtree{0}{0}{9}\segarray
+    \end{scope}
+    % one label for both arrays, halfway between them
+    \node at (10.8, \arraytop-0.28) {$a$};
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+We start at the root, which covers the whole array and so also covers $i$.\\
+Say we are at a node that covers $[L, R]$, with $L \le i \le R$. We follow these rules recursively:
+\begin{itemize}
+  \item If $L = R$, the node is the leaf $[i, i]$.
+  \begin{itemize}
+    \item We store $f([i, i]) = v$.
+  \end{itemize}
+  \item Otherwise, the node is split at $M = \lfloor (L + R)/2 \rfloor$ into two children.
+  \begin{itemize}
+    \item If $i \le M$, only the left child $[L, M]$ covers $i$, so we visit it.
+    \item Otherwise, only the right child $[M + 1, R]$ covers $i$, so we visit it.
+    \item When that child is done, we recompute $f([L, R]) = f([L, M]) + f([M + 1, R])$.
+  \end{itemize}
+\end{itemize}
+The bold edges \swedge\ show the path we take, and the grey nodes \swgrey\ are never visited.
+
+Every node we visit covers $i$, since we start at the root and only visit children that cover $i$.\\
+We also visit every node that covers $i$, since it is the only child of its parent that covers $i$.\\
+Nodes at the same depth do not overlap, so each depth has at most one node that covers $i$.\\
+The deepest leaves are at depth $\lceil \log_2 n \rceil$, so we visit at most $\lceil \log_2 n \rceil + 1$ nodes.\\
+Each node does a fixed amount of work, so the whole update takes $O(\log n)$ time.
+
+The leaf only stores $v$, and every other node we visit does one addition.\\
+So an update does at most $\lceil \log_2 n \rceil$ additions.\\
+The recursion is at most $\lceil \log_2 n \rceil + 1$ calls deep, so it needs only $O(\log n)$ extra memory.
+
+\clearpage
+
+\section{Storing the Tree}
+
+To implement a segment tree, we must first decide how to store it.\\
+Its shape depends only on $n$, since updates change the stored results but never the nodes.\\
+So we can store it in a plain array $t$, and find the children of a node with simple arithmetic.
+
+We give each node a number $k$ and store its result in $t_k$. The numbers follow these rules:
+\begin{itemize}
+  \item The root $[0, n - 1]$ is node $1$.
+  \item If node $k$ covers $[L, R]$ with $L < R$, it is split at $M = \lfloor (L + R)/2 \rfloor$.
+  \begin{itemize}
+    \item Its left child $[L, M]$ is node $2k$.
+    \item Its right child $[M + 1, R]$ is node $2k + 1$.
+  \end{itemize}
+\end{itemize}
+
+% the tree of Figure 1 with the number of each node, and the array t that stores the results
+% (1cm per element instead of Figure 1's 0.8cm, so that two-digit badges fit between the leaves)
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=1cm, y=1cm,
+      seg/.style={draw=ink!35, line width=0.6pt, fill=ink!4, rounded corners=3pt},
+      leaf/.style={draw=accent, line width=0.8pt, fill=accent!10, rounded corners=3pt},
+      cut/.style={draw=ink!18, line width=0.4pt},
+      edge/.style={draw=ink!55, line width=0.8pt},
+      num/.style={rectangle, rounded corners=1.4mm, fill=ink!60, text=white, inner xsep=1.8pt,
+        inner ysep=0pt, minimum height=0.28cm, minimum width=0.28cm,
+        font=\fontsize{5.6}{6}\selectfont\sffamily\bfseries},
+      link/.style={draw=ink!55, line width=0.7pt, -{Stealth[length=3.5pt, width=3pt]}},
+      idx/.style={font=\sffamily\tiny, text=muted},
+      depth/.style={font=\scriptsize, text=muted},
+      brace/.style={decorate, decoration={brace, mirror, amplitude=3pt}, draw=muted, line width=0.5pt}]
+    \def\avals{{5, 8, 6, 3, 2, 7, 2, 6, 4, 1}}  % the array a of Figure 1
+    \def\rowgap{1.25}  % the same as Figure 1
+    % \segtree{row}{L}{R}{k}: the recursive macro of Figure 1, with the node's number k in a
+    % badge on its top-left corner; the result is also saved (globally) as \tval<k>, for t below
+    \newcommand\segtree[4]{{%
+      \pgfmathsetmacro\segy{-\rowgap*#1}%
+      \xdef\segsum{0}%
+      \foreach \i in {#2,...,#3} {%
+        \pgfmathtruncatemacro\segacc{\segsum + \avals[\i]}\xdef\segsum{\segacc}}%
+      \expandafter\xdef\csname tval#4\endcsname{\segsum}%
+      \ifnum#2=#3 \def\segstyle{leaf}\else \def\segstyle{seg}\fi
+      \path[\segstyle] (#2+0.12, \segy-0.34) rectangle (#3+0.88, \segy+0.34);
+      \node[font=\sffamily\small] at ({(#2+#3+1)/2}, \segy) {\segsum};
+      \ifnum#2<#3
+        \pgfmathtruncatemacro\segm{(#2+#3)/2}%
+        \pgfmathtruncatemacro\segmm{\segm+1}%
+        \pgfmathtruncatemacro\segrow{#1+1}%
+        % the numbers of the left and right children
+        \pgfmathtruncatemacro\segkl{2*#4}%
+        \pgfmathtruncatemacro\segkr{2*#4+1}%
+        \draw[edge] ({(#2+#3+1)/2}, \segy-0.34) -- ({(#2+\segm+1)/2}, \segy-\rowgap+0.34);
+        \draw[edge] ({(#2+#3+1)/2}, \segy-0.34) -- ({(\segmm+#3+1)/2}, \segy-\rowgap+0.34);
+        \edef\segrecurse{\noexpand\segtree{\segrow}{#2}{\segm}{\segkl}%
+                         \noexpand\segtree{\segrow}{\segmm}{#3}{\segkr}}%
+        \segrecurse
+      \fi
+      % the badge goes last, over the edges; it sits a little inside the corner, so that
+      % the edge into a right child (which comes from the upper left) does not touch it
+      \node[num] at ([xshift=-0.01cm, yshift=-0.06cm] #2+0.12, \segy+0.34) {#4};}}
+    \segtree{0}{0}{9}{1}
+    % the array t below the tree: 26 slots \sw wide, centred under it; slot k holds the
+    % result of node k, and the slots that no node uses are grey
+    \def\sw{0.528}
+    % t starts 0.9 below the deepest boxes, which leaves room for the arrows above it
+    \pgfmathsetmacro\ttop{-4*\rowgap - 1.24}
+    \begin{scope}[shift={(5 - 13*\sw, \ttop)}]
+      \def\tbox{(0.06, -0.56) rectangle (26*\sw - 0.06, 0)}
+      \path[fill=white, rounded corners=3pt] \tbox;
+      \begin{scope}
+        \clip[rounded corners=3pt] \tbox;
+        \foreach \k in {0, 18, 19, 20, 21, 22, 23}
+          \path[fill=ink!6] (\k*\sw, -0.56) rectangle (\k*\sw + \sw, 0);
+      \end{scope}
+      \path[draw=ink!35, line width=0.6pt, rounded corners=3pt] \tbox;
+      \foreach \k in {0, ..., 25} {
+        \ifnum\k>0 \draw[cut] (\k*\sw, -0.56) -- (\k*\sw, 0); \fi
+        \ifcsname tval\k\endcsname
+          \node[font=\sffamily\small] at (\k*\sw + \sw/2, -0.28) {\csname tval\k\endcsname};
+        \fi
+        \node[idx, inner sep=0pt] at (\k*\sw + \sw/2, -0.74) {\k};
+      }
+      % curved arrows above t, from the slot of node k to the slots of its children 2k and
+      % 2k + 1 (\h is how high the curve's control points sit; the longer arrow goes higher)
+      \foreach \a/\b/\h in {1/2/0.3, 1/3/0.45, 5/10/0.5, 5/11/0.65, 12/24/0.75, 12/25/0.9}
+        \draw[link] (\a*\sw + \sw/2, 0.06) .. controls +(0, \h) and +(0, \h) .. (\b*\sw + \sw/2, 0.06);
+      % a brace under the slots of each depth
+      \foreach \a/\b/\d in {1/1/0, 2/3/1, 4/7/2, 8/15/3, 16/25/4} {
+        \draw[brace] (\a*\sw + 0.08, -0.88) -- (\b*\sw + \sw - 0.08, -0.88);
+        \node[depth] at ({(\a + \b + 1)*\sw/2}, -1.2) {$d\,{=}\,\d$};
+      }
+      \node[anchor=east] (tname) at (-0.1, -0.28) {$t$};
+    \end{scope}
+    % mirror the label's width on the right, so the tree stays centred on the page
+    \path let \p1 = (tname.west) in ({10cm - \x1}, \ttop);
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+The badges show each node's number, and the arrows above $t$ link a node to its children.
+
+In binary, $2k$ and $2k + 1$ are $k$ with a $0$ or a $1$ appended at the end.\\
+So the digits of $k$ after its leading $1$ spell its path from the root, $0$ for left and $1$ for right.\\
+For example, $25 = 11001_2$ reads right, left, left, right, the path to $[6, 6]$ in the point update.\\
+Different nodes have different paths, so no two nodes share a number.\\
+A node at depth $d$ has $d$ digits after its leading $1$, so its number is from $2^d$ to $2^{d+1} - 1$.
+
+The deepest leaves are at depth $\lceil \log_2 n \rceil$, so every number is below $2^{\lceil \log_2 n \rceil + 1}$.\\
+Since $2^{\lceil \log_2 n \rceil} < 2n$, this is less than $4n$, so an array of $4n$ slots is always enough.\\
+Slot $0$ is never used, and neither are $18$ to $23$, since nodes $9$, $10$ and $11$ are leaves.\\
+For some $n$ the numbers get close to $4n$, so we use $4n$ slots, which is still $O(n)$ memory.
+
+\clearpage
+
+\section{Implementation}
+
+We now implement the segment tree in C++, one part at a time.\\
+The code never uses $+$ directly, so that it works for any associative $\oplus$.\\
+Instead, every use of $\oplus$ goes through a single function, \code{combine}.
+
+\subsection{Structure}
+
+The tree is a \code{struct} that holds $n$ and the array $t$.
+
+\begin{cppcode}
+#include <vector>
+using namespace std;
+
+struct SegmentTree {
+    using T = long long;  // the type of the elements and the results
+
+    // x (+) y, where x is the result of the left segment
+    static T combine(T x, T y) {
+        return x + y;
+    }
+
+    int n;         // the number of elements
+    vector<T> t;   // t[k] stores the result of node k
+
+    SegmentTree(const vector<T>& a) : n(a.size()), t(4 * n) {
+        build(a, 1, 0, n - 1);  // the root, node 1, covers [0, n - 1]
+    }
+};
+\end{cppcode}
+
+\code{T} is the type of the elements and the results, \code{long long} so that sums do not overflow.\\
+\code{combine(x, y)} computes $x \oplus y$, and it is the only place in the code where $\oplus$ appears.\\
+We always pass the result of the left segment as \code{x}, so $\oplus$ does not need to be commutative.\\
+For the minimum instead of the sum, \code{combine} would just return \code{min(x, y)}.
+
+The array \code{t} has $4n$ slots, and \code{t[k]} is $t_k$, the result of node $k$.\\
+The constructor builds the tree right away, starting from the root.
+
+\clearpage
+
+\subsection{Build}
+
+We add \code{build} inside the struct. It follows the build rules, with the node number $k$ added.
+
+\begin{cppcode}
+// builds node k, which covers [L, R], and every node below it
+void build(const vector<T>& a, int k, int L, int R) {
+    if (L == R) {  // a leaf stores its element
+        t[k] = a[L];
+        return;
+    }
+    int M = (L + R) / 2;
+    build(a, 2 * k, L, M);          // the left child
+    build(a, 2 * k + 1, M + 1, R);  // the right child
+    t[k] = combine(t[2 * k], t[2 * k + 1]);
+}
+\end{cppcode}
+
+If $L = R$, node $k$ is a leaf, and it stores $a_L$.\\
+Otherwise, we build its children, nodes $2k$ and $2k + 1$, and then combine their results.\\
+\code{t[k]} is written only after both calls return, since it needs both of their results.\\
+The left child's result goes first in \code{combine}, as promised above.\\
+\code{(L + R) / 2} rounds down like $\lfloor (L + R)/2 \rfloor$, since $L$ and $R$ are never negative.
+
+\subsection{Query}
+
+We add two \code{query} functions inside the struct. The first follows the range query rules.
+
+\begin{cppcode}
+// f([l, r]) from node k = [L, R], which has some elements in [l, r]
+T query(int k, int L, int R, int l, int r) const {
+    if (l <= L && R <= r)  // inside: use its stored result
+        return t[k];
+    int M = (L + R) / 2;   // partly inside: check both children
+    if (r <= M)            // the right child is skipped
+        return query(2 * k, L, M, l, r);
+    if (l > M)             // the left child is skipped
+        return query(2 * k + 1, M + 1, R, l, r);
+    return combine(query(2 * k, L, M, l, r),  // both are visited
+                   query(2 * k + 1, M + 1, R, l, r));
+}
+
+// f([l, r]) for 0 <= l <= r < n, starting from the root
+T query(int l, int r) const {
+    return query(1, 0, n - 1, l, r);
+}
+\end{cppcode}
+
+The first \code{if} is the inside rule, and the rest are the rules for a partly inside node.\\
+\code{r <= M} and \code{l > M} are the opposites of $r > M$ and $l \le M$, so each one skips a child.\\
+If a child is skipped, the other one gives the result. Otherwise, we combine both.\\
+We never combine with an empty segment, so \code{combine} does not need a neutral element.\\
+The second \code{query} is the one we call. It starts at the root, which contains all of $[l, r]$.
+
+\clearpage
+
+\subsection{Update}
+
+We add two \code{update} functions inside the struct. The first follows the point update rules.
+
+\begin{cppcode}
+// sets a[i] to v, from node k = [L, R], which covers i
+void update(int k, int L, int R, int i, T v) {
+    if (L == R) {  // the leaf [i, i]
+        t[k] = v;
+        return;
+    }
+    int M = (L + R) / 2;
+    if (i <= M)    // only the left child covers i
+        update(2 * k, L, M, i, v);
+    else           // only the right child covers i
+        update(2 * k + 1, M + 1, R, i, v);
+    t[k] = combine(t[2 * k], t[2 * k + 1]);  // recompute this node
+}
+
+// sets a[i] to v for 0 <= i < n, starting from the root
+void update(int i, T v) {
+    update(1, 0, n - 1, i, v);
+}
+\end{cppcode}
+
+If $L = R$, the node is the leaf $[i, i]$, and it stores $v$.\\
+Otherwise, we visit the only child that covers $i$, and then recompute \code{t[k]} from both children.\\
+The other child does not cover $i$, so its stored result is still up to date.\\
+The second \code{update} is the one we call. It starts at the root, which covers every $i$.
+
+\end{document}
