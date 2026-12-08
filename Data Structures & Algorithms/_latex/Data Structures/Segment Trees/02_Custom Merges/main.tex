@@ -1,0 +1,530 @@
+\documentclass[11pt]{article}
+\input{preamble}
+
+\title{Custom Merges}
+
+% the four values of a summary for the maximum subarray sum
+\newcommand\fsum{\mathrm{sum}}
+\newcommand\fpre{\mathrm{pre}}
+\newcommand\fsuf{\mathrm{suf}}
+\newcommand\fbest{\mathrm{best}}
+
+% ---------- trees ----------
+% Every tree in this primer is the tree of a = 2, -5, 3, 1, -2, 4, -6, 3, drawn by \cmtree.
+% A leaf shows its element, and every other node shows its summary (sum, pre, suf, best).
+
+\tikzset{
+  cm box/.style={rounded corners=3pt},
+  plain/.style={cm box, draw=ink!35, line width=0.6pt, fill=ink!4},      % not involved
+  inside/.style={cm box, draw=accent, line width=0.8pt, fill=accent!15}, % inside [l, r]
+  partly/.style={cm box, draw=ink!45, line width=0.6pt, fill=white},     % partly inside [l, r]
+  outside/.style={cm box, draw=ink!15, line width=0.6pt, fill=ink!3},    % never visited
+  plain text/.style={font=\sffamily\small, text=ink},
+  inside text/.style={plain text},
+  partly text/.style={plain text},
+  outside text/.style={font=\sffamily\small, text=ink!30},
+  edge/.style={draw=ink!55, line width=0.8pt},
+  walked/.style={draw=ink!70, line width=1.6pt},  % an edge the traversal takes
+  unwalked/.style={draw=ink!20, line width=0.8pt},
+  skipped/.style={draw=warn, line width=0.8pt},   % crosses out a child that is checked but skipped
+  drop/.style={draw=ink!20, line width=0.6pt, densely dotted},
+  accent drop/.style={drop, draw=accent!45},
+  cut/.style={draw=ink!18, line width=0.4pt},
+  idx/.style={font=\sffamily\tiny, text=muted},
+  legend/.style={font=\sffamily\tiny, text=muted},
+}
+
+% \cmnum{number}: the number with a proper minus sign
+\newcommand\cmnum[1]{\ifnum#1<0 −\number-#1\else#1\fi}
+
+% \cmsummary{L}{R}{sum, pre, suf, best}: the summary of node [L, R], for every tree
+\newcommand\cmsummary[3]{\expandafter\def\csname cm-v-#1-#2\endcsname{#3}}
+\cmsummary{0}{7}{0, 3, 3, 6}
+\cmsummary{0}{3}{1, 2, 4, 4}
+\cmsummary{4}{7}{-1, 2, 3, 4}
+\cmsummary{0}{1}{-3, 2, -3, 2}
+\cmsummary{2}{3}{4, 4, 4, 4}
+\cmsummary{4}{5}{2, 2, 4, 4}
+\cmsummary{6}{7}{-3, -3, 3, 3}
+
+% \cmset{key}{L}{R}{value}: sets one property of node [L, R] in the tree named \cmid.
+% The setting is global, but each tree has its own \cmid, so trees never share settings.
+%   v  the four values in its box (default: its summary, from \cmsummary)
+%   s  its style (default: \cmdefault)
+%   e  the style of the edge from its parent (default: edge)
+%   d  the style of a leaf's dotted line down to the array (default: drop)
+%   x  any value, to cross it out as a child that is checked but skipped
+\newcommand\cmset[4]{\expandafter\xdef\csname cm-\cmid-#1-#2-#3\endcsname{#4}}
+% \cmsetall{key}{value}{L/R, ...}: the same value for several nodes
+\newcommand\cmsetall[3]{\foreach \cmL/\cmR in {#3} {\cmset{#1}{\cmL}{\cmR}{#2}}}
+% \cmget{key}{L}{R}{default}: the property, or the default if it is not set
+\newcommand\cmget[4]{%
+  \ifcsname cm-\cmid-#1-#2-#3\endcsname\csname cm-\cmid-#1-#2-#3\endcsname\else#4\fi}
+
+% \cmtree{row}{L}{R}: the recursive tree macro of the Segment Tree primer. It draws node [L, R]
+% on the given row, links it to its two halves, and draws them on the next row. Rows are \rowgap
+% apart; a box is 0.68 tall and loses 0.12 at each end. The four values of a summary are \cmcell
+% apart, centred in the box. A leaf gets a dotted line down to the array at \arraytop.
+\newcommand\cmtree[3]{{%
+  \pgfmathsetmacro\cmy{-\rowgap*#1}%
+  \edef\cmstyle{\cmget{s}{#2}{#3}{\cmdefault}}%
+  \edef\cmtext{\cmstyle\space text}%
+  \def\cmbox{(#2+0.12, \cmy-0.34) rectangle (#3+0.88, \cmy+0.34)}%
+  \ifnum#2=#3
+    \edef\cmdrop{\cmget{d}{#2}{#3}{drop}}%
+    \draw[\cmdrop] (#2+0.5, \cmy-0.34) -- (#2+0.5, \arraytop);
+  \fi
+  \path[\cmstyle] \cmbox;
+  % a crossed-out child gets a red diagonal, under its numbers
+  \ifcsname cm-\cmid-x-#2-#3\endcsname
+    \begin{scope}
+      \clip[cm box] \cmbox;
+      \draw[skipped] (#2+0.12, \cmy-0.34) -- (#3+0.88, \cmy+0.34);
+    \end{scope}
+  \fi
+  \ifnum#2=#3
+    \pgfmathtruncatemacro\cmv{\avals[#2]}%
+    \node[\cmtext] at (#2+0.5, \cmy) {\cmnum{\cmv}};
+  \else
+    \edef\cmvals{\cmget{v}{#2}{#3}{\csname cm-v-#2-#3\endcsname}}%
+    \foreach \cmx [count=\cmi from 0] in \cmvals
+      \node[\cmtext] at ({(#2+#3+1)/2 + (\cmi-1.5)*\cmcell}, \cmy) {\cmnum{\cmx}};
+    \pgfmathtruncatemacro\cmm{(#2+#3)/2}%
+    \pgfmathtruncatemacro\cmmm{\cmm+1}%
+    \pgfmathtruncatemacro\cmrow{#1+1}%
+    \edef\cmleft{\cmget{e}{#2}{\cmm}{edge}}%
+    \edef\cmright{\cmget{e}{\cmmm}{#3}{edge}}%
+    \draw[\cmleft] ({(#2+#3+1)/2}, \cmy-0.34) -- ({(#2+\cmm+1)/2}, \cmy-\rowgap+0.34);
+    \draw[\cmright] ({(#2+#3+1)/2}, \cmy-0.34) -- ({(\cmmm+#3+1)/2}, \cmy-\rowgap+0.34);
+    \edef\cmrecurse{\noexpand\cmtree{\cmrow}{#2}{\cmm}\noexpand\cmtree{\cmrow}{\cmmm}{#3}}%
+    \cmrecurse
+  \fi}}
+
+% \cmarray: the array a of 8 elements at \arraytop, with its indices underneath
+\newcommand\cmarray{%
+  \path[cm box, draw=ink!35, line width=0.6pt, fill=white] (0.12, \arraytop-0.56) rectangle (7.88, \arraytop);
+  \foreach \i in {0, ..., 7} {
+    \ifnum\i>0 \draw[cut] (\i, \arraytop-0.56) -- (\i, \arraytop); \fi
+    \pgfmathtruncatemacro\cmv{\avals[\i]}
+    \node[font=\sffamily\small] at (\i + 0.5, \arraytop-0.28) {\cmnum{\cmv}};
+    \node[idx, inner sep=0pt] at (\i + 0.5, \arraytop-0.74) {\i};
+  }}
+
+\begin{document}
+\maketitle
+
+\section{Introduction}
+
+This primer builds on the Segment Tree primer, and uses the same notation.\\
+There, each node computes its result from the results of its two children with $\oplus$.\\
+So it needs the answer for a segment to follow from the answers for its two halves.
+
+Some questions do not work this way.\\
+The \emph{maximum subarray sum} of $[l, r]$ is the largest sum of a nonempty segment inside it.\\
+The elements may be negative, since otherwise it would always be the sum of all of $[l, r]$.\\
+For example, take $a = 2, -5, 3, 1, -2, 4, -6, 3$, with $n = 8$.
+
+% the best segments of the two halves of a, and the best segment of all of a
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=0.9cm, y=1cm,
+      brace/.style={decorate, decoration={brace, mirror, amplitude=3pt}, draw=muted,
+        line width=0.5pt}]
+    \def\avals{{2, -5, 3, 1, -2, 4, -6, 3}}
+    \def\arraytop{0}
+    % \cmbar{L}{R}{row}{colour}{text}: a bar over the cells L to R, on row 1 or 2 above a
+    \newcommand\cmbar[5]{%
+      \path[cm box, fill=#4] (#1+0.06, 0.16+0.52*#3-0.52) rectangle (#2+0.94, 0.56+0.52*#3-0.52);
+      \node[text=white, font=\small] at ({(#1+#2+1)/2}, 0.36+0.52*#3-0.52) {#5};}
+    % the middle of a, between its two halves
+    \draw[muted, line width=0.6pt, densely dashed] (4, -0.62) -- (4, 0.62);
+    \cmarray
+    \cmbar{2}{3}{1}{accent}{$4$}
+    \cmbar{5}{5}{1}{accent}{$4$}
+    \cmbar{2}{5}{2}{hot}{$6$}
+    % the two halves, under the indices
+    \draw[brace] (0.1, -0.92) -- (3.9, -0.92);
+    \draw[brace] (4.1, -0.92) -- (7.9, -0.92);
+    \node[font=\small] at (2, -1.26) {$[0, 3]$};
+    \node[font=\small] at (6, -1.26) {$[4, 7]$};
+    \node[anchor=east] (aname) at (-0.1, -0.28) {$a$};
+    % mirror the label's width on the right, so the array stays centred on the page
+    \path let \p1 = (aname.west) in ({7.2cm - \x1}, 0);
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+The green bars are the best segments of the two halves, $[0, 3]$ and $[4, 7]$.\\
+The amber bar is the best segment of the whole array, $[0, 7]$.
+
+Both halves have the answer $4$, but the answer for $[0, 7]$ is $6$.\\
+Its best segment $[2, 5]$ crosses the middle, so neither half's answer includes it.\\
+So the answer for $[0, 7]$ cannot be computed from the answers for its halves.
+
+The fix is to store more than the answer in each node, just enough to combine two halves.\\
+We call this a \emph{summary}, and the way two summaries combine a \emph{merge}.\\
+We will see what a summary needs, and then find and use one for this question.\\
+Queries and updates still take $O(\log n)$ merges each.
+
+\clearpage
+
+\section{Summaries}
+
+Let $X$ and $Y$ be two adjacent segments, with $X$ just before $Y$.\\
+We write $XY$ for the segment they form together. For example, $[0, 3]$ and $[4, 7]$ form $[0, 7]$.
+
+A summary of a segment is a list of values about it, with three properties:
+\begin{itemize}
+  \item The summary of a single element can be computed from the element.
+  \item The summary of $XY$ can be computed from the summaries of $X$ and $Y$ alone.
+  \item The answer for a segment can be read from its summary.
+\end{itemize}
+We write $S(X)$ for the summary of $X$, and $S(X) \oplus S(Y) = S(XY)$ for the second property.\\
+This $\oplus$ is the merge, and it takes the place of the $\oplus$ in the Segment Tree primer.\\
+Each node stores $S([L, R])$, and computes it from its children as $S([L, M]) \oplus S([M + 1, R])$.
+
+The segment tree needs $\oplus$ to be associative, and a merge always is.\\
+Take three adjacent segments $X$, $Y$ and $Z$, in this order.\\
+Then $(S(X) \oplus S(Y)) \oplus S(Z) = S(XY) \oplus S(Z)$, which is $S(XYZ)$.\\
+In the same way, $S(X) \oplus (S(Y) \oplus S(Z)) = S(X) \oplus S(YZ)$, which is also $S(XYZ)$.\\
+So both ways of grouping give the same summary.
+
+A merge does not need to be commutative, since $XY$ and $YX$ are different segments.\\
+The code of the Segment Tree primer always passes the left result first, so this is no problem.
+
+In the Segment Tree primer, the summary is just the sum, and the merge is addition.\\
+A summary can hold more than the answer, as long as two summaries merge quickly.\\
+Every query and update does $O(\log n)$ merges, so a slow merge makes both slow.
+
+\begin{example}[Minimum and its count]
+To find the minimum of $[l, r]$ and how often it appears, the summary is a pair $(m, c)$.\\
+A single element $a_i$ gives $(a_i, 1)$, and the answer is the pair itself.\\
+The merge keeps the smaller minimum and its count, or adds the counts on a tie.\\
+For $a = 5, 8, 6, 3, 2, 7, 2, 6, 4, 1$ from the Segment Tree primer, take $[4, 5]$ and $[6, 7]$.\\
+Both have the summary $(2, 1)$, so $[4, 7]$ has the summary $(2, 1) \oplus (2, 1) = (2, 2)$.
+\end{example}
+
+\clearpage
+
+\section{Maximum Subarray Sum}
+
+We now find a summary for the maximum subarray sum.\\
+A \emph{subsegment} of $X$ is a nonempty segment inside $X$, and $\fbest_X$ is the largest sum of one.\\
+The introduction showed that $\fbest$ alone is not a summary, so we add three more values:
+\begin{itemize}
+  \item $\fsum_X$, the sum of all elements of $X$.
+  \item $\fpre_X$, the largest sum of a \emph{prefix} of $X$, a subsegment that starts where $X$ starts.
+  \item $\fsuf_X$, the largest sum of a \emph{suffix} of $X$, a subsegment that ends where $X$ ends.
+\end{itemize}
+We write the summary as $(\fsum, \fpre, \fsuf, \fbest)$. A single element $a_i$ gives $(a_i, a_i, a_i, a_i)$.
+
+To merge, we sort the subsegments of $XY$ by where they lie:
+\begin{itemize}
+  \item The sum is $\fsum_{XY} = \fsum_X + \fsum_Y$.
+  \item A prefix of $XY$ is a prefix of $X$, or all of $X$ followed by a prefix of $Y$.
+  \begin{itemize}
+    \item So $\fpre_{XY} = \max(\fpre_X, \fsum_X + \fpre_Y)$.
+  \end{itemize}
+  \item A suffix of $XY$ is a suffix of $Y$, or a suffix of $X$ followed by all of $Y$.
+  \begin{itemize}
+    \item So $\fsuf_{XY} = \max(\fsuf_Y, \fsuf_X + \fsum_Y)$.
+  \end{itemize}
+  \item A subsegment of $XY$ lies in $X$, in $Y$, or is a suffix of $X$ and then a prefix of $Y$.
+  \begin{itemize}
+    \item So $\fbest_{XY} = \max(\fbest_X, \fbest_Y, \fsuf_X + \fpre_Y)$.
+  \end{itemize}
+\end{itemize}
+
+% the kinds of prefix, suffix and subsegment of XY, as bars under X and Y
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=1cm, y=1cm]
+    % \cmpart{from}{to}{row}{colour}{text}: one part of a bar, on row 1, 2 or 3 under X and Y
+    \newcommand\cmpart[5]{%
+      \path[cm box, fill=#4] (#1+0.03, -0.39-0.48*#3) rectangle (#2-0.03, -0.01-0.48*#3);
+      \node[text=white, font=\scriptsize] at ({(#1+#2)/2}, -0.2-0.48*#3) {#5};}
+    % \cmpanel{x shift}{title}{bars}: X on [0, 2.1] and Y on [2.1, 4.2], the title above them
+    % and the bars below them
+    \newcommand\cmpanel[3]{%
+      \begin{scope}[xshift=#1cm]
+        \node[font=\small] at (2.1, 0.55) {#2};
+        \path[plain] (0.03, -0.22) rectangle (2.07, 0.22);
+        \path[plain] (2.13, -0.22) rectangle (4.17, 0.22);
+        \node[font=\small] at (1.05, 0) {$X$};
+        \node[font=\small] at (3.15, 0) {$Y$};
+        #3
+      \end{scope}}
+    \cmpanel{0}{$\fpre_{XY}$}{%
+      \cmpart{0}{1.3}{1}{accent}{$\fpre_X$}
+      \cmpart{0}{2.1}{2}{ink!60}{$\fsum_X$}
+      \cmpart{2.1}{3.2}{2}{accent}{$\fpre_Y$}}
+    \cmpanel{4.9}{$\fsuf_{XY}$}{%
+      \cmpart{2.9}{4.2}{1}{note}{$\fsuf_Y$}
+      \cmpart{1}{2.1}{2}{note}{$\fsuf_X$}
+      \cmpart{2.1}{4.2}{2}{ink!60}{$\fsum_Y$}}
+    \cmpanel{9.8}{$\fbest_{XY}$}{%
+      \cmpart{0.4}{1.6}{1}{hot}{$\fbest_X$}
+      \cmpart{2.6}{3.8}{2}{hot}{$\fbest_Y$}
+      \cmpart{1}{2.1}{3}{note}{$\fsuf_X$}
+      \cmpart{2.1}{3.2}{3}{accent}{$\fpre_Y$}}
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+Each bar is one kind of subsegment, and its parts show which values give its largest sum.\\
+Its parts can be chosen on their own, so its largest sum is the sum of their values.\\
+Every value of $XY$ uses only the four values of $X$ and $Y$, so the four values form a summary.\\
+None of them can be left out, since $\fbest$ needs $\fpre$ and $\fsuf$, and they need $\fsum$.
+
+\clearpage
+
+\section{Build and Update}
+
+The tree is built as in the Segment Tree primer, with summaries in place of results.\\
+Each leaf stores the summary of its element, and every other node merges its two children.
+
+For example, this is the segment tree of $a = 2, -5, 3, 1, -2, 4, -6, 3$.
+
+% the tree of a with the summary of every node
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=1.6cm, y=1cm]
+    \def\avals{{2, -5, 3, 1, -2, 4, -6, 3}}
+    \def\rowgap{1.25}  % the same as in the Segment Tree primer
+    \pgfmathsetmacro\arraytop{-3*\rowgap - 0.70}
+    \def\cmcell{0.36}
+    \def\cmid{build}\def\cmdefault{plain}
+    % the names of the four values, above the root's
+    \foreach \name [count=\i from 0] in {sum, pre, suf, best}
+      \node[legend] at (4 + \i*\cmcell - 1.5*\cmcell, 0.55) {\name};
+    \cmtree{0}{0}{7}
+    \cmarray
+    \node[anchor=east] (aname) at (-0.1, \arraytop-0.28) {$a$};
+    % mirror the label's width on the right, so the tree stays centred on the page
+    \path let \p1 = (aname.west) in ({12.8cm - \x1}, 0);
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+Each node shows its summary, and a leaf shows only $a_i$, which is all four of its values.\\
+At the root, $\fbest = \max(4, 4, 4 + 2) = 6$, the same answer as in the introduction.\\
+Its $4 + 2$ is the suffix $[2, 3]$ of $[0, 3]$ followed by the prefix $[4, 5]$ of $[4, 7]$.
+
+The build does one merge for each of the $n - 1$ nodes that are not leaves.\\
+A merge here takes constant time, so the build still takes $O(n)$ time.
+
+A point update sets $a_i$ to $v$, and works as before.\\
+The leaf $[i, i]$ stores the summary of $v$, and each node above it merges its children again.\\
+That is at most $\lceil \log_2 n \rceil$ merges, so an update still takes $O(\log n)$ time.
+
+\clearpage
+
+\section{Range Query}
+
+A range query works exactly as in the Segment Tree primer.\\
+It visits the same nodes, and merges the summaries of the inside nodes.\\
+The answer is then read from the merged summary, which for us is its $\fbest$.
+
+For example, this is the query $[1, 6]$.
+
+% the query [1, 6] on the tree of a; a partly inside node shows the summary it returns
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=1.6cm, y=1cm, edge/.style={unwalked}]
+    \def\avals{{2, -5, 3, 1, -2, 4, -6, 3}}
+    \def\rowgap{1.25}  % the same as in the Segment Tree primer
+    \pgfmathsetmacro\arraytop{-3*\rowgap - 0.70}
+    \def\cmcell{0.36}
+    \def\ql{1}\def\qr{6}
+    \def\cmid{query}\def\cmdefault{outside}
+    \cmsetall{s}{partly}{0/7, 0/3, 4/7, 0/1, 6/7}
+    \cmset{v}{0}{7}{-5, 1, 0, 6}
+    \cmset{v}{0}{3}{-1, -1, 4, 4}
+    \cmset{v}{4}{7}{-4, 2, -2, 4}
+    \cmset{v}{0}{1}{-5, -5, -5, -5}
+    \cmset{v}{6}{7}{-6, -6, -6, -6}
+    \cmsetall{s}{inside}{1/1, 2/3, 4/5, 6/6}
+    \cmsetall{x}{1}{0/0, 7/7}
+    \cmsetall{e}{walked}{0/3, 4/7, 0/1, 2/3, 4/5, 6/7, 1/1, 6/6}
+    \cmsetall{d}{accent drop}{1/1, 6/6}
+    % the query as a solid bar above the root
+    \path[cm box, fill=accent] (\ql+0.12, 0.47) rectangle (\qr+0.88, 0.87);
+    \node[text=white, font=\small] at ({(\ql+\qr+1)/2}, 0.67) {$[1, 6]$};
+    \cmtree{0}{0}{7}
+    \cmarray
+    \node[anchor=east] (aname) at (-0.1, \arraytop-0.28) {$a$};
+    % mirror the label's width on the right, so the tree stays centred on the page
+    \path let \p1 = (aname.west) in ({12.8cm - \x1}, 0);
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+The green nodes are inside, and show their stored summaries.\\
+The white nodes are partly inside, and show the summaries they return instead.\\
+$[0, 1]$ and $[6, 7]$ visit only one child each, and return its summary as it is.\\
+The other three merge what their two children return, from the bottom up.\\
+At the root, this is $(-1, -1, 4, 4) \oplus (-4, 2, -2, 4) = (-5, 1, 0, 6)$.
+
+The answer is $\fbest = 6$, again the sum of $[2, 5]$.\\
+The left part $[1, 3]$ gives its suffix $[2, 3]$, and the right part $[4, 6]$ its prefix $[4, 5]$.\\
+The merges follow the shape of the tree, not the order of the elements.\\
+But $\oplus$ is associative, so the result is still $S([1, 6])$.
+
+\clearpage
+
+\section{Implementation}
+
+We adapt the C++ code from the Segment Tree primer, one part at a time.\\
+The elements are still integers, but each node now stores a summary instead of a number.
+
+\subsection{Structure}
+
+The struct now defines the summary, how to make one, and how to merge two.
+
+\begin{cppcode}
+#include <algorithm>
+#include <vector>
+using namespace std;
+
+struct SegmentTree {
+    // the summary of a segment
+    struct Node {
+        long long sum;   // the sum of its elements
+        long long pre;   // the largest sum of a prefix
+        long long suf;   // the largest sum of a suffix
+        long long best;  // the largest sum of a subsegment
+    };
+
+    // the summary of the single element v
+    static Node leaf(long long v) {
+        return {v, v, v, v};
+    }
+
+    // the summary of x followed by y
+    static Node combine(Node x, Node y) {
+        return {x.sum + y.sum,
+                max(x.pre, x.sum + y.pre),
+                max(y.suf, x.suf + y.sum),
+                max({x.best, y.best, x.suf + y.pre})};
+    }
+
+    int n;            // the number of elements
+    vector<Node> t;   // t[k] stores the summary of node k
+
+    SegmentTree(const vector<long long>& a)
+        : n(a.size()), t(4 * n) {
+        build(a, 1, 0, n - 1);  // the root, node 1, covers [0, n - 1]
+    }
+};
+\end{cppcode}
+
+\code{Node} is the summary, with one field for each of the four values.\\
+\code{leaf(v)} is the summary of a single element, and \code{combine(x, y)} is the merge $x \oplus y$.\\
+\code{max(\{...\})} returns the largest value of a list, and comes from \code{<algorithm>}.
+
+\clearpage
+
+\subsection{Build and Update}
+
+Build and update store \code{leaf(...)} in a leaf, instead of the element itself.\\
+Everything else is the same as in the Segment Tree primer.
+
+\begin{cppcode}
+// builds node k, which covers [L, R], and every node below it
+void build(const vector<long long>& a, int k, int L, int R) {
+    if (L == R) {  // a leaf stores the summary of its element
+        t[k] = leaf(a[L]);
+        return;
+    }
+    int M = (L + R) / 2;
+    build(a, 2 * k, L, M);          // the left child
+    build(a, 2 * k + 1, M + 1, R);  // the right child
+    t[k] = combine(t[2 * k], t[2 * k + 1]);
+}
+
+// sets a[i] to v, from node k = [L, R], which covers i
+void update(int k, int L, int R, int i, long long v) {
+    if (L == R) {  // the leaf [i, i]
+        t[k] = leaf(v);
+        return;
+    }
+    int M = (L + R) / 2;
+    if (i <= M)    // only the left child covers i
+        update(2 * k, L, M, i, v);
+    else           // only the right child covers i
+        update(2 * k + 1, M + 1, R, i, v);
+    t[k] = combine(t[2 * k], t[2 * k + 1]);  // recompute this node
+}
+
+// sets a[i] to v for 0 <= i < n, starting from the root
+void update(int i, long long v) {
+    update(1, 0, n - 1, i, v);
+}
+\end{cppcode}
+
+\clearpage
+
+\subsection{Query}
+
+The first \code{query} now returns a summary, and the second reads the answer from it.
+
+\begin{cppcode}
+// the summary of [l, r], from node k = [L, R],
+// which has some elements in [l, r]
+Node query(int k, int L, int R, int l, int r) const {
+    if (l <= L && R <= r)  // inside: use its stored summary
+        return t[k];
+    int M = (L + R) / 2;   // partly inside: check both children
+    if (r <= M)            // the right child is skipped
+        return query(2 * k, L, M, l, r);
+    if (l > M)             // the left child is skipped
+        return query(2 * k + 1, M + 1, R, l, r);
+    return combine(query(2 * k, L, M, l, r),  // both are visited
+                   query(2 * k + 1, M + 1, R, l, r));
+}
+
+// the largest sum of a subsegment of [l, r], for 0 <= l <= r < n
+long long query(int l, int r) const {
+    return query(1, 0, n - 1, l, r).best;
+}
+\end{cppcode}
+
+As before, \code{query} never merges with an empty segment, so \code{Node} needs no neutral element.\\
+For another question, only \code{Node}, \code{leaf}, \code{combine} and the \code{.best} change.
+
+\begin{pitfall}
+\code{combine(x, y)} must get the summary of the left segment as \code{x}.\\
+Swapped, it returns the summary of $YX$, whose $\fpre$, $\fsuf$ and $\fbest$ can differ from $XY$.
+\end{pitfall}
+
+\clearpage
+
+\section{Other Summaries}
+
+Many questions have a small summary.\\
+These are some common ones, for two adjacent segments $X$ and $Y$.
+
+\begin{center}
+  \begin{tabular}{lll}
+    \colhead{Question} & \colhead{Summary} & \colhead{Merge} \\
+    \midrule
+    Count of the minimum       & $(m, c)$       & the smaller $m$ with its $c$, or $c_X + c_Y$ on a tie \\
+    Leftmost maximum           & $(m, i)$       & the larger $m$ with its $i$, or $i_X$ on a tie \\
+    Balanced brackets          & $(c, o)$       & $(c_X + c_Y - k,\ o_X + o_Y - k)$ for $k = \min(o_X, c_Y)$ \\
+    Polynomial hash            & $(h, B^\ell)$  & $(h_X B^{\ell_Y} + h_Y,\ B^{\ell_X} B^{\ell_Y})$ \\
+  \end{tabular}
+\end{center}
+
+For brackets, $c$ counts the unmatched \code{)} of a segment, and $o$ its unmatched \code{(}.\\
+The last $k$ unmatched \code{(} of $X$ match the first $k$ unmatched \code{)} of $Y$.\\
+A segment is balanced when its summary is $(0, 0)$.
+
+For hashing, $h$ is the polynomial hash with base $B$, and all values are modulo a large prime.\\
+The summary keeps $B^\ell$ for the length $\ell$, so that a merge needs no power.
+
+Some questions have no small summary.\\
+One is the number of distinct values in $[l, r]$, since $X$ and $Y$ can share values.\\
+To merge, a summary would have to list all values of its segment, up to $O(n)$ of them.\\
+Such questions need other ideas than a custom merge.
+
+\end{document}

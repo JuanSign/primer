@@ -1,0 +1,591 @@
+\documentclass[11pt]{article}
+\input{preamble}
+
+\title{Lazy Propagation}
+
+% ---------- trees ----------
+% Every tree in this primer is the tree of a = 5, 8, 6, 3, 2, 7, 2, 6, 4, 1 from the Segment Tree
+% primer, drawn by \lztree. The look of each node is set with \lzset before its tree is drawn.
+
+\tikzset{
+  lz box/.style={rounded corners=3pt},
+  plain/.style={lz box, draw=ink!35, line width=0.6pt, fill=ink!4},      % not involved
+  inside/.style={lz box, draw=accent, line width=0.8pt, fill=accent!15}, % inside [l, r]
+  partly/.style={lz box, draw=ink!45, line width=0.6pt, fill=white},     % partly inside [l, r]
+  fresh/.style={lz box, draw=hot, line width=0.8pt, fill=hot!25},        % its result changed
+  waiting/.style={lz box, draw=note!70, line width=0.7pt, dashed, fill=white}, % out of date
+  outside/.style={lz box, draw=ink!15, line width=0.6pt, fill=ink!3},    % never visited
+  plain text/.style={font=\sffamily\small, text=ink},
+  inside text/.style={plain text},
+  partly text/.style={plain text},
+  fresh text/.style={plain text},
+  waiting text/.style={font=\sffamily\small, text=ink!45},
+  outside text/.style={font=\sffamily\small, text=ink!30},
+  band/.style={fill=hot!25},                     % the part of a partly inside node in [l, r]
+  edge/.style={draw=ink!55, line width=0.8pt},
+  walked/.style={draw=ink!70, line width=1.6pt},  % an edge the traversal takes
+  unwalked/.style={draw=ink!20, line width=0.8pt},
+  skipped/.style={draw=warn, line width=0.8pt},   % crosses out a child that is checked but skipped
+  drop/.style={draw=ink!20, line width=0.6pt, densely dotted},
+  hot drop/.style={drop, draw=hot!60},
+  accent drop/.style={drop, draw=accent!45},
+  cut/.style={draw=ink!18, line width=0.4pt},
+  idx/.style={font=\sffamily\tiny, text=muted},
+  pending/.style={rectangle, rounded corners=1.4mm, fill=note, text=white, inner xsep=1.8pt,
+    inner ysep=0pt, minimum height=0.28cm, minimum width=0.28cm,
+    font=\fontsize{5.6}{6}\selectfont\sffamily\bfseries},              % a pending change
+  count/.style={pending, fill=hot},                                     % a number of visits
+  title/.style={font=\sffamily\bfseries\small},
+}
+
+% \lzset{key}{L}{R}{value}: sets one property of node [L, R] in the tree named \lzid.
+% The setting is global, but each tree has its own \lzid, so trees never share settings.
+%   v  the number in its box (default: the sum of \avals over [L, R])
+%   s  its style (default: \lzdefault)
+%   b  the text of a badge on its top-right corner, in style \lzbadge (default: no badge)
+%   e  the style of the edge from its parent (default: edge)
+%   d  the style of a leaf's dotted line down to the array (default: drop)
+%   x  any value, to cross it out as a child that is checked but skipped
+\newcommand\lzset[4]{\expandafter\xdef\csname lz-\lzid-#1-#2-#3\endcsname{#4}}
+% \lzsetall{key}{value}{L/R, ...}: the same value for several nodes
+\newcommand\lzsetall[3]{\foreach \lzL/\lzR in {#3} {\lzset{#1}{\lzL}{\lzR}{#2}}}
+% \lzsetlist{key}{L/R/value, ...}: a different value for each node
+\newcommand\lzsetlist[2]{\foreach \lzL/\lzR/\lzV in {#2} {\lzset{#1}{\lzL}{\lzR}{\lzV}}}
+% \lzget{key}{L}{R}{default}: the property, or the default if it is not set
+\newcommand\lzget[4]{%
+  \ifcsname lz-\lzid-#1-#2-#3\endcsname\csname lz-\lzid-#1-#2-#3\endcsname\else#4\fi}
+
+% \lztree{row}{L}{R}: the recursive tree macro of the Segment Tree primer. It draws node [L, R]
+% on the given row, links it to its two halves, and draws them on the next row. Rows are \rowgap
+% apart; a box is 0.68 tall and loses 0.12 at each end. A leaf gets a dotted line down to the
+% array at \arraytop, unless \lznodrops is defined. A node in style partly is shaded where it
+% overlaps [\ql, \qr].
+\newcommand\lztree[3]{{%
+  \pgfmathsetmacro\lzy{-\rowgap*#1}%
+  \ifcsname lz-\lzid-v-#2-#3\endcsname
+    \edef\lzval{\csname lz-\lzid-v-#2-#3\endcsname}%
+  \else
+    \xdef\lzsum{0}%
+    \foreach \i in {#2,...,#3} {%
+      \pgfmathtruncatemacro\lzacc{\lzsum + \avals[\i]}\xdef\lzsum{\lzacc}}%
+    \let\lzval\lzsum
+  \fi
+  \edef\lzstyle{\lzget{s}{#2}{#3}{\lzdefault}}%
+  \edef\lztext{\lzstyle\space text}%
+  \def\lzbox{(#2+0.12, \lzy-0.34) rectangle (#3+0.88, \lzy+0.34)}%
+  \ifnum#2=#3 \ifdefined\lznodrops\else
+    \edef\lzdrop{\lzget{d}{#2}{#3}{drop}}%
+    \draw[\lzdrop] (#2+0.5, \lzy-0.34) -- (#2+0.5, \arraytop);
+  \fi\fi
+  \path[\lzstyle] \lzbox;
+  \def\lzpartly{partly}%
+  \ifx\lzstyle\lzpartly
+    \pgfmathtruncatemacro\lzlo{max(#2, \ql)}%
+    \pgfmathtruncatemacro\lzhi{min(#3, \qr) + 1}%
+    \begin{scope}
+      \clip[lz box] \lzbox;
+      \fill[band] (\lzlo, \lzy-0.34) rectangle (\lzhi, \lzy+0.34);
+    \end{scope}
+    \path[\lzstyle, fill=none] \lzbox;
+  \fi
+  % a crossed-out child gets a red diagonal, under its number
+  \ifcsname lz-\lzid-x-#2-#3\endcsname
+    \begin{scope}
+      \clip[lz box] \lzbox;
+      \draw[skipped] (#2+0.12, \lzy-0.34) -- (#3+0.88, \lzy+0.34);
+    \end{scope}
+  \fi
+  \node[\lztext] at ({(#2+#3+1)/2}, \lzy) {\lzval};
+  \ifnum#2<#3
+    \pgfmathtruncatemacro\lzm{(#2+#3)/2}%
+    \pgfmathtruncatemacro\lzmm{\lzm+1}%
+    \pgfmathtruncatemacro\lzrow{#1+1}%
+    \edef\lzleft{\lzget{e}{#2}{\lzm}{edge}}%
+    \edef\lzright{\lzget{e}{\lzmm}{#3}{edge}}%
+    \draw[\lzleft] ({(#2+#3+1)/2}, \lzy-0.34) -- ({(#2+\lzm+1)/2}, \lzy-\rowgap+0.34);
+    \draw[\lzright] ({(#2+#3+1)/2}, \lzy-0.34) -- ({(\lzmm+#3+1)/2}, \lzy-\rowgap+0.34);
+    \edef\lzrecurse{\noexpand\lztree{\lzrow}{#2}{\lzm}\noexpand\lztree{\lzrow}{\lzmm}{#3}}%
+    \lzrecurse
+  \fi
+  % the badge goes last, over the edges; it sits a little inside the corner, so that it
+  % stays clear of the box to its right
+  \ifcsname lz-\lzid-b-#2-#3\endcsname
+    \node[\lzbadge] at ([xshift=-0.05cm, yshift=-0.06cm] #3+0.88, \lzy+0.34)
+      {\csname lz-\lzid-b-#2-#3\endcsname};
+  \fi}}
+
+% \lzarray{values}{from/to}: the array below a tree, at \arraytop, with its indices underneath.
+% The cells from..to are shaded, as the elements a change reached; leave the second argument
+% empty to shade nothing.
+\def\lzshade#1/#2\relax{\fill[hot!25] (#1, \arraytop-0.56) rectangle (#2+1, \arraytop);}
+\newcommand\lzarray[2]{%
+  \def\lzarr{{#1}}%
+  \def\lzcells{(0.12, \arraytop-0.56) rectangle (9.88, \arraytop)}%
+  \path[lz box, fill=white] \lzcells;
+  \if\relax\detokenize{#2}\relax\else
+    \begin{scope}
+      \clip[lz box] \lzcells;
+      \lzshade#2\relax
+    \end{scope}
+  \fi
+  \path[lz box, draw=ink!35, line width=0.6pt] \lzcells;
+  \foreach \i in {0, ..., 9} {
+    \ifnum\i>0 \draw[cut] (\i, \arraytop-0.56) -- (\i, \arraytop); \fi
+    \pgfmathtruncatemacro\lzv{\lzarr[\i]}
+    \node[font=\sffamily\small] at ({\i + 0.5 + 0.06*(\i==0) - 0.06*(\i==9)}, \arraytop-0.28) {\lzv};
+    \node[idx, inner sep=0pt] at (\i + 0.5, \arraytop-0.74) {\i};
+  }}
+
+\begin{document}
+\maketitle
+
+\section{Introduction}
+
+This primer builds on the Segment Tree primer, and uses the same notation.\\
+There, a point update changes one element, and a range query computes $f([l, r])$.\\
+Both visit $O(\log n)$ nodes, so both take $O(\log n)$ time.
+
+A \emph{range update} changes every element of a segment at once.\\
+Here, it adds the same value $v$ to every element of $[l, r]$, and we write this change as $+v$.\\
+As before, we assume the elements are integers and $f$ is their sum.
+
+The easiest way is to do one point update for each element of $[l, r]$.\\
+Each one walks a path from the root to a leaf, and the paths of nearby elements overlap.\\
+For example, these are the nodes the point updates for $+2$ on $[3, 8]$ visit.
+
+% the point updates for +2 on [3, 8]: every node they visit, and how often
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=0.8cm, y=1cm, edge/.style={unwalked}]
+    \def\lzid{intro}
+    \def\avals{{5, 8, 6, 5, 4, 9, 4, 8, 6, 1}}  % a after +2 on [3, 8]
+    \def\rowgap{1.25}  % the same as in the Segment Tree primer
+    \pgfmathsetmacro\arraytop{-4*\rowgap - 0.70}
+    \def\lzdefault{outside}\def\lzbadge{count}
+    \lzsetall{s}{fresh}{0/9, 0/4, 5/9, 3/4, 5/7, 8/9, 3/3, 4/4, 5/6, 7/7, 8/8, 5/5, 6/6}
+    \lzsetall{e}{walked}{0/4, 5/9, 3/4, 5/7, 8/9, 3/3, 4/4, 5/6, 7/7, 8/8, 5/5, 6/6}
+    \lzsetall{d}{hot drop}{3/3, 4/4, 5/5, 6/6, 7/7, 8/8}
+    \lzsetlist{b}{0/9/6, 0/4/2, 5/9/4, 3/4/2, 5/7/3, 5/6/2}
+    % the update as a bar above the root
+    \path[lz box, fill=accent] (3.12, 0.47) rectangle (8.88, 0.87);
+    \node[text=white, font=\small] at (6, 0.67) {$+2$ on $[3, 8]$};
+    \lztree{0}{0}{9}
+    \lzarray{5, 8, 6, 5, 4, 9, 4, 8, 6, 1}{3/8}
+    \node[anchor=east] (aname) at (-0.1, \arraytop-0.28) {$a$};
+    % mirror the label's width on the right, so the tree stays centred on the page
+    \path let \p1 = (aname.west) in ({8cm - \x1}, 0);
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+A badge shows how many of the six point updates visit a node, when it is more than one.\\
+Together they make $26$ visits to $13$ nodes, and the root alone is visited six times.\\
+In general, they take $O((r - l + 1) \log n)$ time, which is $O(n \log n)$ for a long segment.
+
+\emph{Lazy propagation} does the same update by visiting only the nodes of a range query of $[l, r]$.\\
+For $[3, 8]$ that is $7$ nodes instead of $13$, and in general it is $O(\log n)$ nodes.\\
+The idea is to stop at the inside nodes, and leave the nodes below them out of date for now.\\
+Each inside node remembers the change, and passes it on only when we visit its children.
+
+We first see how a node remembers a change, then how range updates and queries use it.\\
+Both still take $O(\log n)$ time.
+
+\clearpage
+
+\section{Pending Changes}
+
+Each node $k$ now stores two values:
+\begin{itemize}
+  \item Its result $t_k$, which includes every change that has reached node $k$.
+  \item Its \emph{pending change} $p_k$, a change that has reached node $k$ but not its children.
+\end{itemize}
+When nothing is pending, $p_k = +0$, which changes nothing.
+
+We \emph{apply} a change $+v$ to a node $k$ that covers $[L, R]$ in two steps:
+\begin{itemize}
+  \item Each of its $R - L + 1$ elements grows by $v$, so $t_k$ grows by $v(R - L + 1)$.
+  \item Its children do not have the change yet, so $p_k$ grows by $v$.
+\end{itemize}
+Two changes $+x$ and then $+y$ are the same as one change $+(x + y)$.\\
+So a node needs only one pending change, however many changes reach it.
+
+Before we visit a child of node $k$, we \emph{push} its pending change down:
+\begin{itemize}
+  \item We apply $p_k$ to both of its children.
+  \item We set $p_k = +0$, since its children now have the change.
+\end{itemize}
+Pushing does not change $t_k$, which already included the change.
+
+For example, this is node $[5, 7]$ as it gets $+2$, then $+3$, and then pushes.
+
+% the subtree of [5, 7] in four steps: it gets +2, then +3, then pushes
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=0.9cm, y=1cm,
+      num/.style={circle, fill=ink!75, text=white, inner sep=0pt, minimum size=0.38cm,
+        font=\sffamily\bfseries\scriptsize},
+      says/.style={font=\footnotesize, anchor=north}]
+    \def\avals{{5, 8, 6, 3, 2, 7, 2, 6, 4, 1}}
+    \def\rowgap{1.25}
+    \def\lzdefault{plain}\def\lzbadge{pending}\def\lznodrops{}
+    % \lzpanel{number}{name}{text}: the subtree of [5, 7] with the settings of tree name,
+    % 4.1 to the right of the previous panel, with its number and text underneath
+    \newcommand\lzpanel[3]{%
+      \begin{scope}[xshift={(4.1*(#1 - 1) - 5)*0.9cm}]
+        \def\lzid{#2}%
+        \lztree{0}{5}{7}
+        \node[says] (say) at (6.5, -2*\rowgap - 0.55) {#3};
+        \node[num, anchor=base] at ([xshift=-0.24cm]say.base west) {#1};
+      \end{scope}}
+    \def\lzid{apply 2}
+    \lzsetlist{v}{5/7/21}\lzsetlist{s}{5/7/fresh}\lzsetlist{b}{5/7/$+2$}
+    \lzsetall{s}{waiting}{5/6, 7/7, 5/5, 6/6}
+    \def\lzid{apply 3}
+    \lzsetlist{v}{5/7/30}\lzsetlist{s}{5/7/fresh}\lzsetlist{b}{5/7/$+5$}
+    \lzsetall{s}{waiting}{5/6, 7/7, 5/5, 6/6}
+    \def\lzid{push}
+    \lzsetlist{v}{5/7/30, 5/6/19, 7/7/11}\lzsetlist{b}{5/6/$+5$}
+    \lzsetall{s}{fresh}{5/6, 7/7}
+    \lzsetall{s}{waiting}{5/5, 6/6}
+    \lzpanel{1}{start}{Start}
+    \lzpanel{2}{apply 2}{Apply $+2$}
+    \lzpanel{3}{apply 3}{Apply $+3$}
+    \lzpanel{4}{push}{Push}
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+The amber nodes change in that step, and the dashed nodes are out of date.\\
+After the push, $19 + 11 = 30$, so $[5, 7]$ still matches its children.\\
+Node $[5, 6]$ now holds $+5$ for its own children, which are still out of date.
+
+A leaf has no children, so it never pushes, and its pending change does not matter.\\
+Together, these rules mean that $t_k$ is correct, except for the pending changes above node $k$.\\
+We reach a node only through the nodes above it, and each one pushes before we go down.\\
+So every result we read is up to date.
+
+\clearpage
+
+\section{Range Update}
+
+A range update applies $+v$ to every element of $[l, r]$.\\
+It visits the same nodes as a range query of $[l, r]$, starting from the root.
+
+For example, this is what $+2$ on $[3, 8]$ does to the tree.
+
+% the tree before and after +2 on [3, 8]
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=0.7cm, y=1cm]
+    \def\avals{{5, 8, 6, 3, 2, 7, 2, 6, 4, 1}}  % a before the update
+    \def\rowgap{1.25}  % the same as in the Segment Tree primer
+    \pgfmathsetmacro\arraytop{-4*\rowgap - 0.70}
+    \def\lzbadge{pending}
+    % left: before the update
+    \begin{scope}
+      \def\lzid{update before}\def\lzdefault{plain}
+      \node[title] at (5, 0.72) {Before};
+      \lztree{0}{0}{9}
+      \lzarray{5, 8, 6, 3, 2, 7, 2, 6, 4, 1}{}
+    \end{scope}
+    % right: after the update; the nodes below the inside nodes keep their old results
+    \begin{scope}[xshift=11.6*0.7cm, edge/.style={unwalked}]
+      \def\lzid{update after}\def\lzdefault{outside}
+      \lzsetall{s}{inside}{3/4, 5/7, 8/8}
+      \lzsetall{s}{fresh}{0/9, 0/4, 5/9, 8/9}
+      \lzsetall{s}{waiting}{3/3, 4/4, 5/6, 5/5, 6/6, 7/7}
+      \lzsetlist{v}{0/9/56, 0/4/28, 5/9/28, 3/4/9, 5/7/21, 8/9/7, 8/8/6}
+      \lzsetlist{b}{3/4/$+2$, 5/7/$+2$}
+      \lzsetall{x}{1}{0/2, 9/9}
+      \lzsetall{e}{walked}{0/4, 5/9, 3/4, 5/7, 8/9, 8/8}
+      \lzsetall{d}{accent drop}{8/8}
+      \node[title] at (5, 0.72) {After};
+      \lztree{0}{0}{9}
+      \lzarray{5, 8, 6, 5, 4, 9, 4, 8, 6, 1}{3/8}
+    \end{scope}
+    % one label for both arrays, halfway between them
+    \node at (10.8, \arraytop-0.28) {$a$};
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+Say we are at a node $[L, R]$ with some elements in $[l, r]$. We follow these rules recursively:
+\begin{itemize}
+  \item If all of $[L, R]$ lies in $[l, r]$, the node is inside.
+  \begin{itemize}
+    \item We apply $+v$ to it and stop there.
+  \end{itemize}
+  \item Otherwise, the node is partly inside, and it is split at $M = \lfloor (L + R)/2 \rfloor$.
+  \begin{itemize}
+    \item We push its pending change down to its children.
+    \item If $l \le M$, we visit its left child $[L, M]$.
+    \item If $r > M$, we visit its right child $[M + 1, R]$.
+    \item When the visited children are done, we recompute $t_k$ from both children.
+  \end{itemize}
+\end{itemize}
+The green nodes are inside and get $+2$, and the amber nodes are partly inside.\\
+The badges show pending changes, which the leaf $[8, 8]$ does not need.\\
+The bold edges show the paths we take, and the crossed nodes are checked but skipped.
+
+The push matters for the last step, since $t_k$ is recomputed from its children.\\
+Without it, the children would not include $p_k$, and the recomputed $t_k$ would lose it.
+
+The update visits the same nodes as a range query, so at most four per depth.\\
+Each visited node does a fixed amount of work, so the update takes $O(\log n)$ time.\\
+The dashed nodes are where the time is saved, since the update never visits them.
+
+\clearpage
+
+\section{Range Query}
+
+A range query works as in the Segment Tree primer, with one addition.\\
+A partly inside node pushes its pending change down before we visit its children.
+
+Say we are at a node $[L, R]$ with some elements in $[l, r]$. We follow these rules recursively:
+\begin{itemize}
+  \item If all of $[L, R]$ lies in $[l, r]$, the node is inside.
+  \begin{itemize}
+    \item We use its result $t_k$ and stop there.
+  \end{itemize}
+  \item Otherwise, the node is partly inside, and it is split at $M = \lfloor (L + R)/2 \rfloor$.
+  \begin{itemize}
+    \item We push its pending change down to its children.
+    \item If $l \le M$, we visit its left child $[L, M]$.
+    \item If $r > M$, we visit its right child $[M + 1, R]$.
+    \item We combine the results of the visited children.
+  \end{itemize}
+\end{itemize}
+Every node we reach has had all the pending changes above it pushed down.\\
+So the result of every inside node we use is up to date.
+
+For example, this is the query $[6, 8]$, right after $+2$ on $[3, 8]$.
+
+% the tree before and after the query [6, 8], which pushes on its way down
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=0.7cm, y=1cm]
+    \def\avals{{5, 8, 6, 3, 2, 7, 2, 6, 4, 1}}  % a before +2 on [3, 8], for the old results
+    \def\rowgap{1.25}  % the same as in the Segment Tree primer
+    \pgfmathsetmacro\arraytop{-4*\rowgap - 0.70}
+    \def\lzbadge{pending}
+    \def\ql{6}\def\qr{8}
+    % left: the tree right after +2 on [3, 8]
+    \begin{scope}
+      \def\lzid{query before}\def\lzdefault{plain}
+      \lzsetall{s}{waiting}{3/3, 4/4, 5/6, 5/5, 6/6, 7/7}
+      \lzsetlist{v}{0/9/56, 0/4/28, 5/9/28, 3/4/9, 5/7/21, 8/9/7, 8/8/6}
+      \lzsetlist{b}{3/4/$+2$, 5/7/$+2$}
+      \node[title] at (5, 0.72) {Before};
+      \lztree{0}{0}{9}
+      \lzarray{5, 8, 6, 5, 4, 9, 4, 8, 6, 1}{}
+    \end{scope}
+    % right: after the query, which pushed +2 from [5, 7] and then from [5, 6]
+    \begin{scope}[xshift=11.6*0.7cm, edge/.style={unwalked}]
+      \def\lzid{query after}\def\lzdefault{outside}
+      \lzsetall{s}{partly}{0/9, 5/9, 5/7, 5/6, 8/9}
+      \lzsetall{s}{inside}{6/6, 7/7, 8/8}
+      \lzsetall{s}{waiting}{3/3, 4/4}
+      \lzsetlist{v}{0/9/56, 0/4/28, 5/9/28, 3/4/9, 5/7/21, 8/9/7, 8/8/6, 5/6/13, 7/7/8, 5/5/9, 6/6/4}
+      \lzsetlist{b}{3/4/$+2$}
+      \lzsetall{x}{1}{0/4, 5/5, 9/9}
+      \lzsetall{e}{walked}{5/9, 5/7, 8/9, 5/6, 7/7, 6/6, 8/8}
+      \lzsetall{d}{accent drop}{6/6, 7/7, 8/8}
+      \node[title] at (5, 0.72) {After};
+      \lztree{0}{0}{9}
+      \lzarray{5, 8, 6, 5, 4, 9, 4, 8, 6, 1}{}
+    \end{scope}
+    % one label for both arrays, halfway between them
+    \node at (10.8, \arraytop-0.28) {$a$};
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+On its way down, the query pushes $+2$ from $[5, 7]$, and then from $[5, 6]$.\\
+So $[6, 6]$, $[7, 7]$ and $[8, 8]$ hold $4$, $8$ and $6$, and the result is $4 + 8 + 6 = 18$.\\
+Node $[3, 4]$ is never visited, so it keeps its $+2$, and its children stay out of date.
+
+The query visits the same nodes as before, and each one does at most one push.\\
+So it still takes $O(\log n)$ time.\\
+Unlike before, the query changes the tree, but only by moving pending changes down.
+
+\clearpage
+
+\section{Implementation}
+
+We extend the C++ code from the Segment Tree primer, one part at a time.\\
+The operation appears only in \code{combine}, and the change only in \code{apply}.
+
+\subsection{Structure}
+
+The struct now holds a second array $p$ next to $t$.
+
+\begin{cppcode}
+#include <vector>
+using namespace std;
+
+struct LazySegmentTree {
+    using T = long long;  // the type of elements, results and changes
+
+    // x (+) y, where x is the result of the left segment
+    static T combine(T x, T y) {
+        return x + y;
+    }
+
+    int n;         // the number of elements
+    vector<T> t;   // t[k] stores the result of node k
+    vector<T> p;   // p[k] stores the pending change of node k
+
+    LazySegmentTree(const vector<T>& a)
+        : n(a.size()), t(4 * n), p(4 * n) {
+        build(a, 1, 0, n - 1);  // the root, node 1, covers [0, n - 1]
+    }
+};
+\end{cppcode}
+
+\code{p[k]} is $p_k$, the pending change of node $k$, stored at the same index as \code{t[k]}.\\
+Both arrays have $4n$ slots, and \code{p} starts at $0$, so nothing is pending after the build.
+
+\clearpage
+
+\subsection{Apply and Push}
+
+We add \code{apply} and \code{push} inside the struct. They follow the steps of the same names.
+
+\begin{cppcode}
+// applies +v to node k = [L, R]
+void apply(int k, int L, int R, T v) {
+    t[k] += v * (R - L + 1);  // each of its elements grows by v
+    p[k] += v;                // its children do not have it yet
+}
+
+// pushes the pending change of node k = [L, R] down to its children
+void push(int k, int L, int R) {
+    int M = (L + R) / 2;
+    apply(2 * k, L, M, p[k]);
+    apply(2 * k + 1, M + 1, R, p[k]);
+    p[k] = 0;
+}
+\end{cppcode}
+
+\code{push} is only called on a partly inside node, which is never a leaf, so its children exist.\\
+\code{apply} also adds to \code{p[k]} of a leaf, which is harmless, since a leaf never pushes.
+
+\subsection{Build}
+
+The build is the same as before, since nothing is pending yet.
+
+\begin{cppcode}
+// builds node k, which covers [L, R], and every node below it
+void build(const vector<T>& a, int k, int L, int R) {
+    if (L == R) {  // a leaf stores its element
+        t[k] = a[L];
+        return;
+    }
+    int M = (L + R) / 2;
+    build(a, 2 * k, L, M);          // the left child
+    build(a, 2 * k + 1, M + 1, R);  // the right child
+    t[k] = combine(t[2 * k], t[2 * k + 1]);
+}
+\end{cppcode}
+
+\clearpage
+
+\subsection{Update}
+
+We add two \code{update} functions. The first follows the range update rules.
+
+\begin{cppcode}
+// applies +v to every element of [l, r], from node k = [L, R],
+// which has some elements in [l, r]
+void update(int k, int L, int R, int l, int r, T v) {
+    if (l <= L && R <= r) {  // inside: apply the change and stop
+        apply(k, L, R, v);
+        return;
+    }
+    push(k, L, R);           // partly inside: push before going down
+    int M = (L + R) / 2;
+    if (l <= M)
+        update(2 * k, L, M, l, r, v);
+    if (r > M)
+        update(2 * k + 1, M + 1, R, l, r, v);
+    t[k] = combine(t[2 * k], t[2 * k + 1]);
+}
+
+// applies +v to [l, r] for 0 <= l <= r < n, starting from the root
+void update(int l, int r, T v) {
+    update(1, 0, n - 1, l, r, v);
+}
+\end{cppcode}
+
+An inside node gets the change through \code{apply}, and the recursion stops there.\\
+A partly inside node pushes first, so that \code{t[k]} is recomputed from up-to-date children.\\
+The second \code{update} is the one we call. It starts at the root, which contains all of $[l, r]$.
+
+\clearpage
+
+\subsection{Query}
+
+The query is the one from the Segment Tree primer, with a push added.
+
+\begin{cppcode}
+// f([l, r]) from node k = [L, R], which has some elements in [l, r]
+T query(int k, int L, int R, int l, int r) {
+    if (l <= L && R <= r)  // inside: use its result
+        return t[k];
+    push(k, L, R);         // partly inside: push before going down
+    int M = (L + R) / 2;
+    if (r <= M)            // the right child is skipped
+        return query(2 * k, L, M, l, r);
+    if (l > M)             // the left child is skipped
+        return query(2 * k + 1, M + 1, R, l, r);
+    return combine(query(2 * k, L, M, l, r),  // both are visited
+                   query(2 * k + 1, M + 1, R, l, r));
+}
+
+// f([l, r]) for 0 <= l <= r < n, starting from the root
+T query(int l, int r) {
+    return query(1, 0, n - 1, l, r);
+}
+\end{cppcode}
+
+The push is the only new line. It runs before a partly inside node visits its children.\\
+Since pushing changes \code{t} and \code{p}, \code{query} is no longer \code{const}.
+
+\clearpage
+
+\section{Other Changes}
+
+Lazy propagation is not limited to adding to a sum.\\
+A kind of change works when it has two properties:
+\begin{itemize}
+  \item We can apply it to a node using only the node's result and its number of elements.
+  \item Two changes of that kind in a row are the same as one change of that kind.
+\end{itemize}
+Then we mainly need a new \code{combine} and a new \code{apply}.
+
+These are the most common pairs, for a node $[L, R]$ with result $t_k$ and pending change $p_k$.
+
+\begin{center}
+  \begin{tabular}{llll}
+    \colhead{Query} & \colhead{Change} & \colhead{New result} & \colhead{New pending change} \\
+    \midrule
+    Sum     & Add $v$    & $t_k + v(R - L + 1)$ & $p_k + v$ \\
+    Minimum & Add $v$    & $t_k + v$            & $p_k + v$ \\
+    Sum     & Set to $v$ & $v(R - L + 1)$       & $v$ \\
+    Minimum & Set to $v$ & $v$                  & $v$ \\
+  \end{tabular}
+\end{center}
+
+Adding $v$ to every element raises the minimum by $v$, whatever the number of elements.\\
+Setting every element to $v$ makes the sum $v(R - L + 1)$ and the minimum $v$.\\
+A newer setting replaces an older one, so the new pending change is just $v$.
+
+\begin{pitfall}
+For setting, $p_k = 0$ cannot mean that nothing is pending, since setting to $0$ is a change.\\
+Add a flag that says whether a change is pending, and push only when it is true.
+\end{pitfall}
+
+Some changes do not work this way.\\
+Squaring every element does not, since the new sum cannot be computed from the old one.
+
+\end{document}

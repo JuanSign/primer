@@ -1,0 +1,450 @@
+\documentclass[11pt]{article}
+\input{preamble}
+
+\title{Iterative Segment Tree}
+
+% ---------- trees ----------
+% The trees in this primer are drawn by their node numbers: node k sits at depth
+% floor(log2 k), in the slot it would have in a perfect binary tree (\ittree below).
+
+\tikzset{
+  it box/.style={rounded corners=3pt},
+  plain/.style={it box, draw=ink!35, line width=0.6pt, fill=ink!4},      % a node
+  leaf/.style={it box, draw=accent, line width=0.8pt, fill=accent!10},   % a leaf
+  fresh/.style={it box, draw=hot, line width=0.8pt, fill=hot!25},        % recomputed
+  inside/.style={it box, draw=accent, line width=0.8pt, fill=accent!15}, % taken by a query
+  outside/.style={it box, draw=ink!15, line width=0.6pt, fill=ink!3},    % not involved
+  mixed/.style={it box, draw=warn, line width=0.8pt, dashed, fill=warn!5}, % not a segment
+  plain text/.style={font=\sffamily\small, text=ink},
+  leaf text/.style={plain text},
+  fresh text/.style={plain text},
+  inside text/.style={plain text},
+  mixed text/.style={plain text},
+  outside text/.style={font=\sffamily\small, text=ink!30},
+  edge/.style={draw=ink!55, line width=0.8pt},
+  walked/.style={draw=ink!70, line width=1.6pt},  % an edge the update takes
+  window/.style={rounded corners=5pt, fill=hot!18}, % the nodes p to q - 1 of a query
+  num/.style={rectangle, rounded corners=1.4mm, fill=ink!60, text=white, inner xsep=1.8pt,
+    inner ysep=0pt, minimum height=0.28cm, minimum width=0.28cm,
+    font=\fontsize{5.6}{6}\selectfont\sffamily\bfseries},              % a node number
+  cut/.style={draw=ink!18, line width=0.4pt},
+  idx/.style={font=\sffamily\tiny, text=muted},
+  title/.style={font=\sffamily\bfseries\small},
+  brace/.style={decorate, decoration={brace, mirror, amplitude=3pt}, draw=muted,
+    line width=0.5pt},
+}
+
+% \itset{key}{k}{value}: sets one property of node k in the tree named \itid.
+% The setting is global, but each tree has its own \itid, so trees never share settings.
+%   s  its style (default: \itdefault, or \itleafdefault for a leaf)
+%   e  the style of the edge from its parent (default: edge)
+\newcommand\itset[3]{\expandafter\xdef\csname it-\itid-#1-#2\endcsname{#3}}
+% \itsetall{key}{value}{k, ...}: the same value for several nodes
+\newcommand\itsetall[3]{\foreach \itk in {#3} {\itset{#1}{\itk}{#2}}}
+% \itget{key}{k}{default}: the property, or the default if it is not set
+\newcommand\itget[3]{%
+  \ifcsname it-\itid-#1-#2\endcsname\csname it-\itid-#1-#2\endcsname\else#3\fi}
+
+% \itpos{k}: sets \itx and \ity to the centre of node k, and \itw to half its width.
+% The tree is \itW wide, so a node at depth d has a slot \itW/2^d wide. A node other than a
+% leaf fills its slot except for 0.12 at each end; a leaf is 2\itleaf wide.
+\newcommand\itpos[1]{%
+  \pgfmathtruncatemacro\itd{floor(ln(#1)/ln(2) + 0.001)}%
+  \pgfmathsetmacro\itslot{\itW/2^\itd}%
+  \pgfmathsetmacro\itx{(#1 - 2^\itd + 0.5)*\itslot}%
+  \pgfmathsetmacro\ity{-\rowgap*\itd}%
+  \ifnum#1<\itn \pgfmathsetmacro\itw{\itslot/2 - 0.12}\else \let\itw\itleaf\fi}
+
+% \ittree: nodes 1 to 2\itn - 1, each with its result from \tvals and its number in a badge
+% on its top-left corner. Under each leaf n + i is i, the index of its element in a.
+\newcommand\ittree{%
+  \pgfmathtruncatemacro\itlast{2*\itn - 1}%
+  % the edges first, so that the boxes cover their ends
+  \foreach \k in {1, ..., \itlast} {%
+    \ifnum\k<\itn
+      \itpos{\k}\let\itpx\itx\let\itpy\ity
+      \foreach \itc in {0, 1} {%
+        \pgfmathtruncatemacro\itchild{2*\k + \itc}%
+        \itpos{\itchild}%
+        \edef\itedge{\itget{e}{\itchild}{edge}}%
+        \draw[\itedge] (\itpx, \itpy-0.34) -- (\itx, \ity+0.34);
+      }%
+    \fi}
+  \foreach \k in {1, ..., \itlast} {%
+    \itpos{\k}%
+    \edef\itstyle{\itget{s}{\k}{\ifnum\k<\itn \itdefault\else\itleafdefault\fi}}%
+    \edef\ittext{\itstyle\space text}%
+    \path[\itstyle] (\itx-\itw, \ity-0.34) rectangle (\itx+\itw, \ity+0.34);
+    \pgfmathtruncatemacro\itv{\tvals[\k]}%
+    \node[\ittext] at (\itx, \ity) {\itv};
+    \ifnum\k<\itn\else
+      \pgfmathtruncatemacro\iti{\k - \itn}%
+      \node[idx, inner sep=0pt] at (\itx, \ity-0.48) {\iti};
+    \fi}
+  % the badges last, over the edges; each sits a little inside its corner
+  \foreach \k in {1, ..., \itlast} {%
+    \itpos{\k}%
+    \node[num] at ([xshift=-0.01cm, yshift=-0.06cm] \itx-\itw, \ity+0.34) {\k};}}
+
+% \itslots{count}{k/value/kind, ...}: an array of slots \sw wide, with its indices underneath.
+% A slot of kind u is unused (grey), and a slot of kind l holds a leaf (teal).
+\newcommand\itslots[2]{%
+  \def\itbox{(0.04, -0.56) rectangle (#1*\sw - 0.04, 0)}%
+  \path[it box, fill=white] \itbox;
+  \begin{scope}
+    \clip[it box] \itbox;
+    \foreach \k/\v/\c in {#2} {%
+      \if\c u\path[fill=ink!6] (\k*\sw, -0.56) rectangle (\k*\sw + \sw, 0);\fi
+      \if\c l\path[fill=accent!15] (\k*\sw, -0.56) rectangle (\k*\sw + \sw, 0);\fi}
+  \end{scope}
+  \path[it box, draw=ink!35, line width=0.6pt] \itbox;
+  \foreach \k/\v/\c in {#2} {%
+    \ifnum\k>0 \draw[cut] (\k*\sw, -0.56) -- (\k*\sw, 0); \fi
+    \node[font=\sffamily\small] at (\k*\sw + \sw/2, -0.28) {\v};
+    \node[idx, inner sep=0pt] at (\k*\sw + \sw/2, -0.74) {\k};}}
+
+% the tree of a = 5, 8, 6, 3, 2, 7, 2, 6 (n = 8), drawn 1.2cm per element
+\newcommand\itsetupeight{%
+  \def\itn{8}\def\itW{8}\def\itleaf{0.38}%
+  \def\rowgap{1.25}}  % the same as in the Segment Tree primer
+
+\begin{document}
+\maketitle
+
+\section{Introduction}
+
+This primer builds on the Segment Tree primer, and uses the same notation.\\
+There, the tree uses an array $t$ of $4n$ slots, and every operation recurses from the root.
+
+An \emph{iterative} segment tree needs only $2n$ slots, and uses loops instead of recursion.\\
+Its operations start at the leaves and move up, which makes its code short and fast.
+
+For example, these are both arrays for $a = 5, 8, 6, 3, 2, 7, 2, 6, 4, 1$, with $n = 10$.
+
+% the array t of the recursive tree and of the iterative tree, for the same a
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=1cm, y=1cm]
+    \def\sw{0.52}
+    \node[title, anchor=south west, inner xsep=0pt] at (0, 0.1) {Recursive};
+    \itslots{26}{0//u, 1/44/o, 2/24/o, 3/20/o, 4/19/o, 5/5/o, 6/15/o, 7/5/o, 8/13/o,
+      9/6/l, 10/3/l, 11/2/l, 12/9/o, 13/6/l, 14/4/l, 15/1/l, 16/5/l, 17/8/l, 18//u, 19//u,
+      20//u, 21//u, 22//u, 23//u, 24/7/l, 25/2/l}
+    \begin{scope}[yshift=-1.55cm]
+      \node[title, anchor=south west, inner xsep=0pt] at (0, 0.1) {Iterative};
+      \itslots{20}{0//u, 1/44/o, 2/26/o, 3/18/o, 4/13/o, 5/13/o, 6/9/o, 7/9/o, 8/8/o,
+        9/5/o, 10/5/l, 11/8/l, 12/6/l, 13/3/l, 14/2/l, 15/7/l, 16/2/l, 17/6/l, 18/4/l, 19/1/l}
+    \end{scope}
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+The teal slots hold the leaves, and the grey slots are unused.\\
+The recursive tree uses slots up to $25$, and reserves $4n = 40$, since some $n$ need nearly that.\\
+The iterative tree uses slots $1$ to $19$, and its leaves come last, in the same order as $a$.
+
+We will see how this layout works, how updates and queries use it, and why any $n$ works.\\
+Both operations still take $O(\log n)$ time.
+
+\clearpage
+
+\section{The Layout}
+
+The children of node $k$ are still nodes $2k$ and $2k + 1$, as in the Segment Tree primer.\\
+But this time we place the leaves first, and the numbers follow these rules:
+\begin{itemize}
+  \item The leaf of $a_i$ is node $n + i$, so the leaves are nodes $n$ to $2n - 1$, in order.
+  \item Every node $k$ from $1$ to $n - 1$ has the children $2k$ and $2k + 1$, and $t_k = t_{2k} \oplus t_{2k+1}$.
+\end{itemize}
+The children of nodes $1$ to $n - 1$ are exactly nodes $2$ to $2n - 1$, each one once.\\
+So every node $k > 1$ has one parent, node $\lfloor k/2 \rfloor$, and node $1$ is the root.
+
+To build the tree, we copy $a$ into the leaves, and then compute $t_k$ for $k = n - 1$ down to $1$.\\
+The children of node $k$ have larger numbers, so they are always computed before it.
+
+For example, this is the tree of $a = 5, 8, 6, 3, 2, 7, 2, 6$, with $n = 8$.
+
+% the tree of a with n = 8, and the array t that stores it
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=1.2cm, y=1cm]
+    \itsetupeight
+    \def\tvals{{0, 39, 22, 17, 13, 9, 9, 8, 5, 8, 6, 3, 2, 7, 2, 6}}
+    \def\itid{layout}\def\itdefault{plain}\def\itleafdefault{leaf}
+    \ittree
+    % the array t under the tree: slot k holds t_k
+    \def\sw{0.5}
+    \begin{scope}[yshift=-4.75cm]
+      \itslots{16}{0//u, 1/39/o, 2/22/o, 3/17/o, 4/13/o, 5/9/o, 6/9/o, 7/8/o, 8/5/l, 9/8/l,
+        10/6/l, 11/3/l, 12/2/l, 13/7/l, 14/2/l, 15/6/l}
+      \draw[brace] (0.54, -0.9) -- (3.96, -0.9);
+      \draw[brace] (4.04, -0.9) -- (7.96, -0.9);
+      \node[font=\small] at (2.25, -1.24) {nodes $1$ to $n - 1$};
+      \node[font=\small] at (6, -1.24) {leaves $n$ to $2n - 1$};
+      \node[anchor=east] (tname) at (-0.1, -0.28) {$t$};
+    \end{scope}
+    % mirror the label's width on the right, so the tree stays centred on the page
+    \path let \p1 = (tname.west) in ({9.6cm - \x1}, 0);
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+The badges show the node numbers, and the number under each leaf is its index in $a$.\\
+When $n$ is a power of two, as here, this is exactly the tree of the Segment Tree primer.
+
+The tree has $2n - 1$ nodes in $2n$ slots, and only slot $0$ is unused.\\
+The build combines once for each of nodes $1$ to $n - 1$, so it takes $O(n)$ time.
+
+\clearpage
+
+\section{Point Update}
+
+A point update sets $a_i$ to $v$, which changes only the leaf $n + i$ and the nodes above it.\\
+We store $v$ in the leaf, and then go up one parent at a time, recomputing each one:
+\begin{itemize}
+  \item We set $k = n + i$ and $t_k = v$.
+  \item While $k > 1$, we set $k = \lfloor k/2 \rfloor$ and recompute $t_k = t_{2k} \oplus t_{2k+1}$.
+\end{itemize}
+
+For example, this is the tree after setting $a_6$ from $2$ to $5$, as in the Segment Tree primer.
+
+% the tree of a with n = 8, after setting a_6 from 2 to 5
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=1.2cm, y=1cm]
+    \itsetupeight
+    \def\tvals{{0, 42, 22, 20, 13, 9, 9, 11, 5, 8, 6, 3, 2, 7, 5, 6}}
+    \def\itid{update}\def\itdefault{plain}\def\itleafdefault{plain}
+    \itsetall{s}{fresh}{14, 7, 3, 1}
+    \itsetall{e}{walked}{14, 7, 3}
+    \ittree
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+The amber nodes are recomputed, in the order $14$, $7$, $3$, $1$, each number half the one before.\\
+Their other children, $15$, $6$ and $2$, did not change, so their results are still up to date.
+
+Halving $k$ from at most $2n - 1$ down to $1$ takes at most $\lceil \log_2 n \rceil$ steps.\\
+So an update recomputes at most $\lceil \log_2 n \rceil$ nodes, and takes $O(\log n)$ time.
+
+\clearpage
+
+\section{Range Query}
+
+A range query also starts at the leaves, and moves up one level at a time.\\
+It keeps two node numbers, $p$ and $q$.\\
+Together, the nodes $p$ to $q - 1$ hold exactly the elements still needed, in order.\\
+At the start, these are the leaves of $a_l$ to $a_r$, so $p = n + l$ and $q = n + r + 1$.
+
+It also keeps a left result and a right result, for the nodes taken at each end.\\
+At each level, we follow these rules:
+\begin{itemize}
+  \item If $p$ is odd, node $p$ is a right child, and its sibling $p - 1$ is not needed.
+  \begin{itemize}
+    \item We combine $t_p$ into the right end of the left result, and add $1$ to $p$.
+  \end{itemize}
+  \item If $q$ is odd, node $q - 1$ is a left child, and its sibling $q$ is not needed.
+  \begin{itemize}
+    \item We combine $t_{q-1}$ into the left end of the right result, and subtract $1$ from $q$.
+  \end{itemize}
+  \item Now $p$ and $q$ are even, so the nodes $p$ to $q - 1$ form pairs of siblings.
+  \begin{itemize}
+    \item Their parents $p/2$ to $q/2 - 1$ hold the same elements, so we halve $p$ and $q$.
+  \end{itemize}
+\end{itemize}
+We stop when $p \ge q$, and the answer is the left result $\oplus$ the right result.
+
+For example, this is the query $[1, 6]$ on the tree of $a = 5, 8, 6, 3, 2, 7, 2, 6$.
+
+% the query [1, 6] on the tree of a with n = 8
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=1.2cm, y=1cm]
+    \itsetupeight
+    \def\tvals{{0, 39, 22, 17, 13, 9, 9, 8, 5, 8, 6, 3, 2, 7, 2, 6}}
+    % the nodes p to q - 1 at each level: leaves 9 to 14, then nodes 5 and 6
+    \path[window] (0.96, -3.75-0.47) rectangle (7.04, -3.75+0.47);
+    \path[window] (1.96, -2.5-0.47) rectangle (6.04, -2.5+0.47);
+    \def\itid{query}\def\itdefault{outside}\def\itleafdefault{outside}
+    \itsetall{s}{plain}{10, 11, 12, 13}
+    \itsetall{s}{inside}{9, 14, 5, 6}
+    \ittree
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+The amber bands are the nodes $p$ to $q - 1$ at each level, and the green nodes are taken.
+
+\begin{center}
+  \begin{tabular}{rrllll}
+    \colhead{$p$} & \colhead{$q$} & \colhead{Taken at $p$} & \colhead{Taken at $q - 1$}
+      & \colhead{Left result} & \colhead{Right result} \\
+    \midrule
+    $9$ & $15$ & $t_9 = 8$ & $t_{14} = 2$ & $8$ & $2$ \\
+    $5$ & $7$ & $t_5 = 9$ & $t_6 = 9$ & $8 + 9 = 17$ & $9 + 2 = 11$ \\
+    $3$ & $3$ & & & $17$ & $11$ \\
+  \end{tabular}
+\end{center}
+
+At $p = q = 3$ no nodes are left, and the answer is $17 + 11 = 28$, the sum of $a_1$ to $a_6$.\\
+The left result only grows to the right, and the right result only to the left.\\
+So the elements stay in order, and $\oplus$ still does not need to be commutative.
+
+Both results start out empty, so we need a \emph{neutral element} $e$, with $e \oplus x = x \oplus e = x$.\\
+For the sum it is $0$, and for the minimum it is $+\infty$.\\
+Each level takes at most two nodes, and there are $O(\log n)$ levels.\\
+So a query takes $O(\log n)$ time.
+
+\clearpage
+
+\section{Any Size}
+
+The rules never use that $n$ is a power of two, so they work for any $n$.\\
+But the tree looks different. For example, this is the tree of $a = 5, 8, 6, 3, 2, 7, 2, 6, 4, 1$.
+
+% the tree of a with n = 10, where the leaves lie at two depths
+\vspace{6pt}
+{\centering
+  \begin{tikzpicture}[x=0.85cm, y=1cm]
+    \def\itn{10}\def\itW{16}\def\itleaf{0.3}
+    \def\rowgap{1.25}  % the same as in the Segment Tree primer
+    \def\tvals{{0, 44, 26, 18, 13, 13, 9, 9, 8, 5, 5, 8, 6, 3, 2, 7, 2, 6, 4, 1}}
+    \def\itid{any}\def\itdefault{plain}\def\itleafdefault{leaf}
+    \itsetall{s}{mixed}{1, 2}
+    \ittree
+  \end{tikzpicture}\par}
+\nointerlineskip  % the picture has no depth, so TeX would add a full line gap here
+\vspace{7pt}
+
+The leaves are nodes $10$ to $19$, but leaves $16$ to $19$ lie one level below the others.\\
+They hold $a_6$ to $a_9$, so node $4$ holds $a_6$ to $a_9$, and node $5$ holds $a_0$ and $a_1$.\\
+Node $2$ then holds $a_6, \dots, a_9, a_0, a_1$, which is not a segment of $a$.\\
+Node $1$ holds all of $a$, but starting from $a_6$.
+
+A query never takes these red nodes.\\
+At every level, the nodes $p$ to $q - 1$ hold a segment of $a$, in order.\\
+Each step keeps this true.\\
+It only takes nodes at the two ends, and replaces pairs of siblings by their parents.\\
+So every node a query takes holds a segment, and the red nodes do not.
+
+Updates still recompute the red nodes, which is harmless, since no query reads them.\\
+When $n$ is a power of two, all leaves lie at the same depth, and every node holds a segment.
+
+\begin{pitfall}
+$t_1$ is $f([0, n - 1])$ only when $n$ is a power of two, or when $\oplus$ is commutative.\\
+Otherwise, use a query of $[0, n - 1]$, which combines the elements in the right order.
+\end{pitfall}
+
+\clearpage
+
+\section{Implementation}
+
+We now implement the iterative segment tree in C++, one part at a time.\\
+As in the Segment Tree primer, every use of $\oplus$ goes through \code{combine}.
+
+\subsection{Structure}
+
+The struct holds $n$ and the array $t$, and its constructor builds the tree.
+
+\begin{cppcode}
+#include <vector>
+using namespace std;
+
+struct IterativeSegmentTree {
+    using T = long long;  // the type of the elements and the results
+
+    // x (+) y, where x is the result of the left segment
+    static T combine(T x, T y) {
+        return x + y;
+    }
+
+    // the neutral element e, with e (+) x = x (+) e = x
+    static T neutral() {
+        return 0;
+    }
+
+    int n;         // the number of elements
+    vector<T> t;   // t[k] stores the result of node k
+
+    IterativeSegmentTree(const vector<T>& a)
+        : n(a.size()), t(2 * n) {
+        for (int i = 0; i < n; i++)       // the leaves
+            t[n + i] = a[i];
+        for (int k = n - 1; k >= 1; k--)  // the other nodes
+            t[k] = combine(t[2 * k], t[2 * k + 1]);
+    }
+};
+\end{cppcode}
+
+\code{neutral()} returns $e$. For the minimum, it would return the largest value of \code{T}.\\
+The array \code{t} has $2n$ slots, and \code{t[k]} is $t_k$, the result of node $k$.\\
+The constructor copies $a$ into the leaves, and then computes nodes $n - 1$ down to $1$.
+
+\clearpage
+
+\subsection{Update}
+
+We add \code{update} inside the struct. It follows the point update rules.
+
+\begin{cppcode}
+// sets a[i] to v, for 0 <= i < n
+void update(int i, T v) {
+    int k = n + i;   // the leaf of a[i]
+    t[k] = v;
+    while (k > 1) {  // every node above it, bottom up
+        k /= 2;
+        t[k] = combine(t[2 * k], t[2 * k + 1]);
+    }
+}
+\end{cppcode}
+
+\code{k /= 2} rounds down like $\lfloor k/2 \rfloor$, since $k$ is positive.
+
+\subsection{Query}
+
+We add \code{query} inside the struct. It follows the range query rules.
+
+\begin{cppcode}
+// f([l, r]) for 0 <= l <= r < n
+T query(int l, int r) const {
+    T left = neutral(), right = neutral();  // the two ends
+    for (int p = n + l, q = n + r + 1; p < q; p /= 2, q /= 2) {
+        if (p % 2 == 1)  // p is a right child: take it
+            left = combine(left, t[p++]);
+        if (q % 2 == 1)  // q - 1 is a left child: take it
+            right = combine(t[--q], right);
+    }
+    return combine(left, right);
+}
+\end{cppcode}
+
+\code{left} and \code{right} are the left and right results, and both start as $e$.\\
+\code{t[p++]} takes node $p$ and then adds $1$, and \code{t[--q]} subtracts $1$ and then takes node $q$.\\
+\code{left} gets new nodes as its right argument, and \code{right} as its left argument.\\
+The loop halves $p$ and $q$ after each level, and stops when $p \ge q$.
+
+\clearpage
+
+\section{Recursive or Iterative}
+
+Both trees answer the same point updates and range queries in $O(\log n)$ time.\\
+These are the differences.
+
+\begin{center}
+  \begin{tabular}{lll}
+    & \colhead{Recursive} & \colhead{Iterative} \\
+    \midrule
+    Memory                  & $4n$ slots                  & $2n$ slots \\
+    Each operation          & a recursion from the root   & a loop from the leaves \\
+    Neutral element         & not needed                  & needed \\
+    Every node is a segment & always                      & only if $n$ is a power of two \\
+    Lazy propagation        & as in its primer            & harder \\
+  \end{tabular}
+\end{center}
+
+Lazy propagation must push changes down, but the iterative tree never goes down.\\
+So for point updates and range queries, the iterative tree is the usual choice.\\
+For lazy propagation, or anything else that goes down, the recursive tree is simpler.
+
+\end{document}
